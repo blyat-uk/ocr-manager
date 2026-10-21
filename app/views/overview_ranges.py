@@ -45,6 +45,10 @@ Editing many files at once
     (`controller.set_time_ranges_of`, MANUAL, undoable from the page), Esc
     cancels. A grip taken and let go where it was writes nothing.
 
+    A row's menu re-detects the selection (the row alone when it is not part
+    of it): `controller.redetect_time_ranges` hands their ranges back to a
+    fresh analysis of the folder, and the page's Undo puts them back.
+
 Views import no `core` module (tests/ui/test_main_window.py): the source is
 read as its stored text (`Source` is a str enum), not compared to
 `core.project.Source`.
@@ -55,6 +59,7 @@ from dataclasses import dataclass
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, Qt
+from PyQt6.QtWidgets import QMenu
 
 from app.views.overview_list import OverviewList, OverviewRow
 from app.views.ranges_view import (
@@ -72,7 +77,10 @@ from app.views.ranges_view import (
 CAPTION_SEPARATOR = " · "
 WHOLE_FILE_CAPTION = WHOLE_FILE_VALUE                 # "whole file", as the tab's panel says it
 NO_DURATION_CAPTION = "duration not scanned yet"
+DETECTING_CAPTION = "detecting time ranges…"
 UNREADABLE_CAPTION = "⚠ can't read stored range {values}"
+REDETECT_ONE = "Re-detect time ranges"
+REDETECT_MANY = "Re-detect time ranges of {n} files"
 SOURCE_CAPTION = {                    # entry.time_ranges.source.value -> what the caption adds
     "manual": "set by you",
     "imported": "imported",
@@ -87,13 +95,17 @@ MATCH_SLACK = 5.0
 MATCHED_KINDS = ("intro", "outro")
 
 
-def ranges_caption(entry, timeline: Timeline) -> tuple[str, str]:
+def ranges_caption(entry, timeline: Timeline, *, detecting: bool = False) -> tuple[str, str]:
     """(caption, tone) for `entry`'s row, read off its refreshed `timeline`
     so the words match the track. Tone is "warn" for an unreadable stored
-    range, else "" (the row's dim caption)."""
+    range, else "" (the row's dim caption). `detecting`: an analysis is
+    detecting ranges the file does not store yet (controller.
+    ranges_detecting), so the "whole file" the track draws is not final."""
     unreadable = timeline.unreadable()
     if unreadable:
         return UNREADABLE_CAPTION.format(values=", ".join(unreadable)), "warn"
+    if detecting:
+        return DETECTING_CAPTION, ""
     if timeline.duration() <= 0:
         return NO_DURATION_CAPTION, ""
     keeps = timeline.keeps()
@@ -247,7 +259,7 @@ class RangesList(OverviewList):
         super().update_row(row, entry)
         timeline = row.content
         timeline.refresh()
-        row.set_caption(*ranges_caption(entry, timeline))
+        row.set_caption(*ranges_caption(entry, timeline, detecting=self._controller.ranges_detecting(entry.name)))
 
     def rebuild(self) -> None:
         self._cancel()
@@ -257,6 +269,28 @@ class RangesList(OverviewList):
         if not active:
             self._cancel()
         super().set_active(active)
+
+    def context_menu(self, name: str) -> QMenu | None:
+        """A row's menu: re-detect the time ranges of the selection -- of
+        this row alone when it is not part of it. Disabled in a folder of
+        one file, which has no other episode to match against."""
+        project = self._controller.project
+        if project is None or name not in project.files:
+            return None
+        selection = self.selection()
+        targets = selection if name in selection else [name]
+        menu = QMenu(self)
+        action = menu.addAction(REDETECT_ONE if len(targets) == 1 else REDETECT_MANY.format(n=len(targets)))
+        action.setEnabled(self._controller.can_redetect_ranges())
+        action.triggered.connect(lambda _checked=False: self._redetect(targets))
+        return menu
+
+    def _redetect(self, names: list[str]) -> None:
+        """`names`, less any file that left the folder while the menu was open."""
+        project = self._controller.project
+        present = [] if project is None else [name for name in names if name in project.files]
+        if present:
+            self._controller.redetect_time_ranges(present)
 
     # --- the mass drag --------------------------------------------------------
 

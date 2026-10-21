@@ -186,3 +186,10 @@ def test_another_folder_has_nothing_to_undo(page, controller, tmp_project):
     controller.open_folder(str(tmp_project(["x.mkv"])))
     settle()
     assert page.undo_button.isHidden()
+
+
+def test_undo_says_when_it_puts_back_a_redetect(page, controller):
+    controller.redetect_time_ranges(["a.mkv", "b.mkv"])
+    settle()
+    assert page.undo_button.text() == "↶ Undo (2 files)"
+    assert page.undo_button.toolTip() == UNDO_TOOLTIP["redetect"].format(files="2 files")

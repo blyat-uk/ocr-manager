@@ -300,3 +300,13 @@ def test_a_selected_row_is_marked_on_screen(selectable, qapp):
     press(selectable, 1, CTRL)
     settle()
     assert edge_and_ground() == (tokens.ACC, tokens.ROW_SELECTED)
+
+
+def test_ctrl_a_selects_every_row_of_a_section_that_selects(section):
+    section.set_active(True)
+    settle()
+    QTest.keyClick(section.scroll, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert section.selection() == []
+    section.set_selectable(True)
+    QTest.keyClick(section.scroll, Qt.Key.Key_A, Qt.KeyboardModifier.ControlModifier)
+    assert section.selection() == NAMES

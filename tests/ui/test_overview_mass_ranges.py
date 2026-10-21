@@ -15,7 +15,15 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication
 
 from app.controller import ProjectController
-from app.views.overview_ranges import RangesList, Track, matching_edge, moved_bounds
+from app.views.overview_ranges import (
+    DETECTING_CAPTION,
+    REDETECT_MANY,
+    REDETECT_ONE,
+    RangesList,
+    Track,
+    matching_edge,
+    moved_bounds,
+)
 from app.views.ranges_view import bound_keeps
 from core.project import Source, TimeRange, TimeRanges
 
@@ -236,3 +244,42 @@ def test_a_press_off_the_grips_still_opens_the_file(section):
     QTest.mouseClick(section.row("ep189.mkv"), Qt.MouseButton.LeftButton, Qt.KeyboardModifier.NoModifier,
                      at(section, "ep189.mkv", 16.0))                               # a grip, but not selected
     assert clicked == ["ep186.mkv", "ep189.mkv"]
+
+
+# --------------------------------------------------------------------------
+# Re-detect
+# --------------------------------------------------------------------------
+
+def test_a_rows_menu_redetects_the_selection(section, controller, fake_runner):
+    jobs = len(fake_runner.of_kind("ranges"))
+    section.set_selection(["ep186.mkv", "ep187.mkv"])
+    (action,) = section.context_menu("ep187.mkv").actions()
+    assert action.text() == REDETECT_MANY.format(n=2) == "Re-detect time ranges of 2 files"
+    assert action.isEnabled()
+    action.trigger()
+    assert controller.entry("ep186.mkv").time_ranges is None
+    assert controller.entry("ep187.mkv").time_ranges is None
+    assert controller.entry("ep188.mkv").time_ranges is not None
+    assert len(fake_runner.of_kind("ranges")) == jobs + 1
+    assert controller.mass_undo() == ("redetect", 2)
+    assert section.row("ep186.mkv").caption() == DETECTING_CAPTION == "detecting time ranges…"
+
+
+def test_a_row_outside_the_selection_is_redetected_alone(section, controller):
+    section.set_selection(["ep186.mkv"])
+    (action,) = section.context_menu("ep189.mkv").actions()
+    assert action.text() == REDETECT_ONE == "Re-detect time ranges"
+    action.trigger()
+    assert controller.entry("ep189.mkv").time_ranges is None
+    assert controller.entry("ep186.mkv").time_ranges is not None
+
+
+def test_a_folder_of_one_file_offers_no_redetect(qapp, fake_runner, tmp_project):
+    controller = ProjectController(fake_runner, save_debounce_ms=10)
+    controller.open_folder(str(tmp_project(["solo.mkv"])))
+    made = RangesList(controller)
+    made.set_active(True)
+    (action,) = made.context_menu("solo.mkv").actions()
+    assert not action.isEnabled()
+    made.deleteLater()
+    controller.shutdown(timeout=0.5)

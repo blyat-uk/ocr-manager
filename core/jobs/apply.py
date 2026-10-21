@@ -827,23 +827,45 @@ def set_time_ranges_of(project: Project,
     return written
 
 
+def clear_time_ranges(project: Project, files: list[str]) -> list[str]:
+    """Hand files' time ranges back to detection (the user's "re-detect"):
+    each stored value is dropped, whatever its source, to None -- which the
+    next ranges analysis writes over (apply_ranges). A REVIEWED mark goes
+    too: nobody has seen what detection will write, and a reviewed file
+    would be startable on "whole file" while the analysis runs. KeyError,
+    before anything is written, for a file not in the project. The files,
+    in the order given."""
+    for name in files:
+        if name not in project.files:
+            raise KeyError(name)
+    names = list(dict.fromkeys(files))
+    for name in names:
+        entry = project.files[name]
+        entry.time_ranges = None
+        _unreview(entry)
+    return names
+
+
 RESTORABLE_FIELDS = ("brightness", "time_ranges")
 
 
-def restore_values(project: Project, field: str, values: dict) -> list[str]:
+def restore_values(project: Project, field: str, values: dict, reviewed=()) -> list[str]:
     """Put back the `field` values a mass edit replaced (the Overview's
     undo): each file gets a copy of exactly the value it had, source and all
-    (None too). The value only, as the mass edit wrote the value only;
-    recompute_all derives the state. ValueError for a field no mass edit
-    writes; KeyError, before anything is written, for a file not in the
-    project. The files written, in the order given."""
+    (None too), and each of `reviewed` the REVIEWED mark a re-detect dropped
+    -- unless a required field is flagged by now (_review_unless_flagged).
+    recompute_all derives the rest of the state. ValueError for a field no
+    mass edit writes; KeyError, before anything is written, for a file not
+    in the project. The files written, in the order given."""
     if field not in RESTORABLE_FIELDS:
         raise ValueError(f"no mass edit writes {field!r}")
-    for name in values:
+    for name in [*values, *reviewed]:
         if name not in project.files:
             raise KeyError(name)
     for name, value in values.items():
         setattr(project.files[name], field, copy.deepcopy(value))
+    for name in reviewed:
+        _review_unless_flagged(project.folder, project.files[name])
     return list(values)
 
 

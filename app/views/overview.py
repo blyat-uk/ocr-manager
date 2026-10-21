@@ -19,7 +19,7 @@ sections share:
   `file_requested(name, tab)`, `tab` being the Stage tab that section is
   about, and the window selects the file and switches to that tab.
 - "↶ Undo (N files)", shown while the controller holds a mass edit to put
-  back (a Brightness paste, a Time ranges drag over many files), and Ctrl+Z
+  back (a Brightness paste, a Time ranges drag or re-detect), and Ctrl+Z
   from anywhere in the page: `controller.undo_mass_edit`.
 
 A folder of ~540 episodes is 540 rows per section; the window builds this
@@ -47,6 +47,7 @@ UNDO_TEXT = "↶ Undo ({files})"
 UNDO_TOOLTIP = {                      # controller.mass_undo() field -> what Undo puts back
     "brightness": "Put back the brightness of {files} as it was before the paste (Ctrl+Z)",
     "time_ranges": "Put back the time ranges of {files} as they were before the drag (Ctrl+Z)",
+    "redetect": "Put back the time ranges of {files} as they were before re-detecting (Ctrl+Z)",
 }
 HEAD_MARGIN_X = 14             # mockup px, as the top bar's
 HEAD_MARGIN_Y = 8

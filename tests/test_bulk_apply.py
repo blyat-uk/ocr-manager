@@ -2,8 +2,9 @@
 (core.jobs.apply.apply_brightness_to_all / apply_crop_to_all), and the
 Overview's mass edits of the files the user chose: one brightness
 (apply_brightness_to, its paste), each file its own time ranges
-(set_time_ranges_of, its mass drag), and putting back what either replaced
-(restore_values, its undo).
+(set_time_ranges_of, its mass drag), handing time ranges back to detection
+(clear_time_ranges, its re-detect), and putting back what any of them
+replaced (restore_values, its undo).
 
 Pinned here:
 - the targets are the file the user is on plus every file not skipped;
@@ -18,12 +19,16 @@ Pinned here:
   edit's other targets, and leaves a value detection could never replace
   anyway as it is;
 - a mass time-range edit does the same with each file's own ranges;
-- an undo puts back exactly the value a file had, source and all.
+- a re-detect drops each file's ranges and its review mark: nobody has seen
+  what detection will write;
+- an undo puts back exactly the value a file had, source and all, and the
+  review mark a re-detect dropped.
 """
 from __future__ import annotations
 
 import pytest
 
+from core.detect.crop import FLAG_LOW_AGREEMENT
 from core.jobs.apply import (
     FLAG_CROP_CLAMPED,
     apply_brightness_to,
@@ -31,6 +36,7 @@ from core.jobs.apply import (
     apply_crop_to_all,
     brightness_is_stale,
     bulk_targets,
+    clear_time_ranges,
     recompute_all,
     restore_values,
     set_time_ranges_of,
@@ -218,6 +224,34 @@ def test_a_mass_range_edit_naming_a_file_not_in_the_folder_writes_nothing():
 
 
 # --------------------------------------------------------------------------
+# Time ranges handed back to detection (re-detect)
+# --------------------------------------------------------------------------
+
+def test_a_redetect_drops_each_files_ranges_whatever_their_source():
+    project = _project(_entry("a.mkv"), _entry("b.mkv"), _entry("c.mkv"))
+    project.files["b.mkv"].time_ranges = TimeRanges([TimeRange("0:16", "9:55")], Source.MANUAL)
+    assert clear_time_ranges(project, ["b.mkv", "a.mkv"]) == ["b.mkv", "a.mkv"]
+    assert project.files["a.mkv"].time_ranges is None
+    assert project.files["b.mkv"].time_ranges is None
+    assert project.files["c.mkv"].time_ranges == TimeRanges([TimeRange("02:16", "18:04")], Source.IMPORTED)
+
+
+def test_a_redetected_file_waits_for_the_analysis_even_when_it_was_reviewed():
+    project = _project(_entry("a.mkv", review=ReviewState.REVIEWED), _entry("b.mkv", review=ReviewState.REVIEWED))
+    clear_time_ranges(project, ["a.mkv"])
+    recompute_all(project, pending={}, ranges_pending=True)
+    assert project.files["a.mkv"].review == ReviewState.PENDING           # not startable on "whole file"
+    assert project.files["b.mkv"].review == ReviewState.REVIEWED
+
+
+def test_a_redetect_naming_a_file_not_in_the_folder_drops_nothing():
+    project = _project(_entry("a.mkv"))
+    with pytest.raises(KeyError):
+        clear_time_ranges(project, ["a.mkv", "gone.mkv"])
+    assert project.files["a.mkv"].time_ranges is not None
+
+
+# --------------------------------------------------------------------------
 # Putting back what a mass edit replaced (the Overview's undo)
 # --------------------------------------------------------------------------
 
@@ -238,6 +272,19 @@ def test_restoring_ranges_puts_back_a_copy_of_what_was_there():
     assert project.files["a.mkv"].time_ranges == before
     before.ranges.append(TimeRange("20:00", None))
     assert project.files["a.mkv"].time_ranges.ranges == [TimeRange("02:16", "18:04")]
+
+
+def test_restoring_puts_back_the_review_mark_a_redetect_dropped_unless_a_flag_now_blocks_it():
+    flagged = _entry("b.mkv", review=ReviewState.REVIEWED, crop=Crop(*BOX, Source.DETECTED))
+    project = _project(_entry("a.mkv", review=ReviewState.REVIEWED), flagged)
+    before = {name: project.files[name].time_ranges for name in ("a.mkv", "b.mkv")}
+    clear_time_ranges(project, ["a.mkv", "b.mkv"])
+    flagged.flags["crop"] = FLAG_LOW_AGREEMENT                            # its crop was doubted since
+    restore_values(project, "time_ranges", before, reviewed=["a.mkv", "b.mkv"])
+    _settle(project)
+    assert project.files["a.mkv"].review == ReviewState.REVIEWED
+    assert project.files["b.mkv"].review == ReviewState.FLAGGED
+    assert project.files["a.mkv"].time_ranges == before["a.mkv"]
 
 
 def test_restoring_writes_nothing_for_another_field_or_a_file_not_in_the_folder():

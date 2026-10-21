@@ -959,6 +959,41 @@ def test_ranges_run_only_for_two_or_more_files_with_ranges_open_to_detection(tmp
     assert bool(of_kind(owner.take(), "ranges")) is submitted
 
 
+def test_a_ranges_redetect_analyses_the_folder_whatever_autopilot_says(tmp_path):
+    project = _project(tmp_path, ["a.mkv", "b.mkv"], FolderSettings(autopilot_enabled=False))
+    for entry in project.files.values():
+        _media(entry)
+    owner = Owner(project)
+    owner.autopilot.on_open()
+    assert of_kind(owner.take(), "ranges") == []
+    owner.autopilot.redetect_ranges()
+    assert pairs(owner.take()) == [("ranges", None)]
+    assert owner.autopilot.ranges_pending()
+
+
+def test_a_ranges_redetect_runs_again_after_the_sessions_analysis(tmp_path):
+    project = _project(tmp_path, ["a.mkv", "b.mkv"])
+    for entry in project.files.values():
+        _media(entry).evidence["audio"] = {}
+    owner = Owner(project)
+    owner.autopilot.on_open()
+    (first,) = of_kind(owner.take(), "ranges")
+    owner.deliver(first, ranges_done(first))
+    owner.take()
+    owner.autopilot.redetect_ranges()
+    assert pairs(of_kind(owner.take(), "ranges")) == [("ranges", None)]
+
+
+def test_a_ranges_redetect_needs_another_episode_to_match_against(tmp_path):
+    project = _project(tmp_path, ["a.mkv"])
+    _media(project.files["a.mkv"])
+    owner = Owner(project)
+    owner.autopilot.on_open()
+    owner.take()
+    owner.autopilot.redetect_ranges()
+    assert of_kind(owner.take(), "ranges") == []
+
+
 # --------------------------------------------------------------------------
 # Consensus and hints
 # --------------------------------------------------------------------------

@@ -300,6 +300,14 @@ PARITY = {
         "tests/ui/test_controller.py::test_a_mass_range_edit_can_be_undone_exactly",
         "tests/ui/test_overview_page.py::test_undo_shows_only_after_a_mass_edit_and_puts_it_back",
     ],
+    # The way back from ranges edited badly, or to a new detection strategy:
+    # hand a file's (or a selection's) ranges back to a fresh analysis.
+    "Time ranges: re-detect one file or a selection, and undo it": [
+        "tests/ui/test_controller.py::test_a_ranges_redetect_hands_the_files_back_to_a_fresh_analysis",
+        "tests/ui/test_controller.py::test_undoing_a_ranges_redetect_puts_back_the_ranges_and_review_marks",
+        "tests/ui/test_ranges_view.py::test_redetect_asks_first_when_the_ranges_are_the_users_own",
+        "tests/ui/test_overview_mass_ranges.py::test_a_rows_menu_redetects_the_selection",
+    ],
 }
 
 MANUAL_CHECKS = {

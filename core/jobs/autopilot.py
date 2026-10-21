@@ -775,6 +775,17 @@ class AutoPilot:
         self._submit_crop(project, file, boost=True)
         self._settle_tier(project)
 
+    def redetect_ranges(self) -> None:
+        """User "re-detect" of time ranges: a fresh ranges analysis of the
+        whole folder, whatever autopilot_enabled says and however many ran
+        this session, superseding one still queued. Its result writes every
+        file whose ranges are open to detection (apply_ranges), so the caller
+        first hands back the files it wants re-detected
+        (core.jobs.apply.clear_time_ranges). Nothing with fewer than two
+        files, or with no file open to detection: there is nothing to match
+        against, or nothing the result could write."""
+        self._schedule_ranges(self._project(), force=True)
+
     def boost_lines(self, file: str) -> None:
         """The Brightness tab shows `file`: draw its gallery lines now, at
         LINES_BOOST, when they are wanted (_lines_wanted), whatever

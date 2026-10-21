@@ -274,13 +274,24 @@ def _non_empty_file(path: str) -> bool:
 
 @dataclasses.dataclass(frozen=True)
 class _MassUndo:
-    """The last mass edit (the Overview's paste or mass drag): the field it
-    wrote, and per file the value it replaced and the one it wrote -- a file
-    no longer holding the latter was edited since and is not put back."""
+    """The last mass edit: what it was (`kind`, what mass_undo() reports),
+    the field it wrote, and per file the value it replaced and the one it
+    wrote -- a file no longer holding the latter was edited since and is not
+    put back. A re-detect wrote nothing yet: detection writes later, so a
+    file still holding detection's value is one nobody edited since, and the
+    files it took a REVIEWED mark from get it back (`reviewed`)."""
 
+    kind: str                        # "brightness" (paste) | "time_ranges" (drag) | "redetect"
     field: str                       # "brightness" | "time_ranges"
     before: dict
     after: dict
+    reviewed: frozenset = frozenset()
+
+    def holds(self, name: str, value) -> bool:
+        """Whether `value`, the file's now, is still what this edit left."""
+        if self.kind == "redetect":
+            return value is None or value.source in rules.DETECTION_SOURCES
+        return value == self.after[name]
 
 
 class ProjectController(QObject):
@@ -920,10 +931,11 @@ class ProjectController(QObject):
         return written
 
     def mass_undo(self) -> tuple[str, int] | None:
-        """What `undo_mass_edit` would put back: ("brightness" or
-        "time_ranges", how many files the last mass edit wrote), or None."""
+        """What `undo_mass_edit` would put back: (what the last mass edit was
+        -- "brightness" for a paste, "time_ranges" for a drag, "redetect" for
+        a ranges re-detect -- and how many files it wrote), or None."""
         undo = self._mass_undo
-        return None if undo is None else (undo.field, len(undo.before))
+        return None if undo is None else (undo.kind, len(undo.before))
 
     def undo_mass_edit(self) -> list[str]:
         """Put back what the last mass edit replaced, source and all
@@ -935,9 +947,9 @@ class ProjectController(QObject):
         if undo is None:
             return []
         files = self._require()[0].files
-        names = [name for name in undo.before
-                 if name in files and getattr(files[name], undo.field) == undo.after[name]]
-        restored = rules.restore_values(self._project, undo.field, {name: undo.before[name] for name in names})
+        names = [name for name in undo.before if name in files and undo.holds(name, getattr(files[name], undo.field))]
+        restored = rules.restore_values(self._project, undo.field, {name: undo.before[name] for name in names},
+                                        reviewed=[name for name in names if name in undo.reviewed])
         if restored:
             self._after_bulk_edit(restored)
         self.mass_undo_changed.emit()
@@ -949,7 +961,7 @@ class ProjectController(QObject):
         if not written:
             return
         files = self._project.files
-        self._mass_undo = _MassUndo(field, {name: before[name] for name in written},
+        self._mass_undo = _MassUndo(field, field, {name: before[name] for name in written},
                                     {name: copy.deepcopy(getattr(files[name], field)) for name in written})
         self._after_bulk_edit(written)
         self.mass_undo_changed.emit()
@@ -1029,6 +1041,52 @@ class ProjectController(QObject):
         autopilot.redetect(name)
         self._recompute()
         self._flush()
+
+    def ranges_detecting(self, name: str) -> bool:
+        """A ranges analysis under way will write `name`'s time ranges, and
+        none are stored yet: a view says so, rather than "whole file" (what
+        no stored ranges otherwise mean). A file holding detected ranges
+        shows them meanwhile, and the user's own never wait. Every such file
+        hears `file_changed` when the analysis ends, however it ends."""
+        project = self._project
+        if project is None or name not in project.files:
+            return False
+        return project.files[name].time_ranges is None and self._autopilot.ranges_pending()
+
+    def can_redetect_ranges(self) -> bool:
+        """Time ranges are matched across the folder's episodes, so a
+        re-detect needs two files or more (an episode view has one)."""
+        return self._project is not None and len(self._project.files) >= 2
+
+    def redetect_time_ranges(self, names: list[str]) -> list[str]:
+        """Hand `names`' time ranges back to detection -- the user's
+        "re-detect", after edits gone wrong or a new detection strategy:
+        their stored ranges and review marks are dropped
+        (core.jobs.apply.clear_time_ranges) and a fresh analysis of the
+        folder is submitted (AutoPilot.redetect_ranges), whatever
+        autopilot_enabled says. Its result writes them as DETECTED, and every
+        other file still open to detection; until then they are PENDING,
+        never startable on "whole file".
+
+        A mass edit: `undo_mass_edit` puts back the ranges and review marks
+        of every file still holding detection's by then. KeyError, dropping
+        nothing, for a file not in the folder; nothing at all in a folder of
+        one file (`can_redetect_ranges`). The files handed back."""
+        project, autopilot = self._require()
+        for name in names:
+            if name not in project.files:
+                raise KeyError(name)
+        names = list(dict.fromkeys(names))
+        if not names or not self.can_redetect_ranges():
+            return []
+        before = {name: copy.deepcopy(project.files[name].time_ranges) for name in names}
+        reviewed = frozenset(name for name in names if project.files[name].review == ReviewState.REVIEWED)
+        cleared = rules.clear_time_ranges(project, names)
+        autopilot.redetect_ranges()
+        self._mass_undo = _MassUndo("redetect", "time_ranges", before, {}, reviewed)
+        self._after_bulk_edit(cleared)
+        self.mass_undo_changed.emit()
+        return cleared
 
     def redetect_others_with_hint(self, name: str, what: str) -> None:
         """what: "crop" or "brightness" (ruling C3)."""
@@ -1314,6 +1372,9 @@ class ProjectController(QObject):
                 self._log(PIPELINE_LOG, f"Could not apply the result of {event.key}:\n{traceback.format_exc()}")
         autopilot.on_job_event(event)                   # 3. after the apply
         self._recompute()                               # 4.
+        if event.kind == "ranges":                      # 5. what read "detecting" reads otherwise now
+            self._emit_changed.update(name for name, entry in self._project.files.items()
+                                      if entry.time_ranges is None)
         if event.type == "failed":
             self._log(DETECTIONS_LOG, f"{event.file or 'folder'}: {event.kind} failed: {event.message}\n{event.error}")
 

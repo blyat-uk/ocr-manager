@@ -25,8 +25,9 @@ A section may let the user select rows (`set_selectable`), to act on many
 files at once: ctrl-click toggles a row, shift-click selects the run of rows
 from the last one clicked (ctrl-shift-click adds it), and a right-click on a
 row outside the selection selects that row alone -- the file manager's rules
--- before the section's `context_menu` for it is shown. A plain click still
-opens the file, and Esc clears the selection before it reaches the page.
+-- before the section's `context_menu` for it is shown. Ctrl+A selects every
+row. A plain click still opens the file, and Esc clears the selection
+before it reaches the page.
 
 Views import no `core` module (tests/ui/test_main_window.py): everything here
 reads the model through the controller.
@@ -35,6 +36,7 @@ from __future__ import annotations
 
 from PyQt6 import sip
 from PyQt6.QtCore import QEvent, QPoint, Qt, pyqtSignal
+from PyQt6.QtGui import QKeySequence
 from PyQt6.QtWidgets import QApplication, QHBoxLayout, QMenu, QScrollArea, QVBoxLayout, QWidget
 
 from app.theme import tokens
@@ -369,8 +371,13 @@ class OverviewList(QWidget):
         menu.deleteLater()
 
     def keyPressEvent(self, event) -> None:
-        """Esc clears the selection; with none, it goes on to the page."""
+        """Esc clears the selection (with none, it goes on to the page);
+        Ctrl+A selects every row."""
         if event.key() == Qt.Key.Key_Escape and self.clear_selection():
+            event.accept()
+            return
+        if self._selectable and event.matches(QKeySequence.StandardKey.SelectAll):
+            self.set_selection(self._rows)
             event.accept()
             return
         super().keyPressEvent(event)

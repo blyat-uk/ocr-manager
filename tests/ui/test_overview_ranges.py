@@ -17,6 +17,7 @@ from PyQt6.QtWidgets import QApplication
 from app.controller import ProjectController
 from app.views import ranges_view
 from app.views.overview_ranges import (
+    DETECTING_CAPTION,
     NO_DURATION_CAPTION,
     UNREADABLE_CAPTION,
     WHOLE_FILE_CAPTION,
@@ -166,7 +167,11 @@ def test_an_imported_rows_caption_says_so(section):
     assert caption(section, IMPORTED) == ("0:00–23:05 · imported", "")
 
 
-def test_a_row_with_nothing_stored_reads_whole_file(section):
+def test_a_row_with_nothing_stored_reads_whole_file(section, controller, fake_runner):
+    assert caption(section, WHOLE) == (DETECTING_CAPTION, "")        # the folder's analysis is still out
+    fake_runner.finish(fake_runner.last("ranges"), None, event_type="cancelled")
+    controller.drain_events()
+    settle()
     assert caption(section, WHOLE) == (WHOLE_FILE_CAPTION, "")
     assert WHOLE_FILE_CAPTION == "whole file"
 

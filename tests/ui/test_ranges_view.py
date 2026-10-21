@@ -29,7 +29,11 @@ from app.views.ranges_view import (
     EDIT_NOTE,
     NO_DURATION_TEXT,
     NOTE_TEXT,
+    DETECTING_TEXT,
     PAGE_MARGIN,
+    REDETECT_QUESTION,
+    REDETECT_TEXT,
+    REDETECT_TITLE,
     TIMELINE_HEIGHT,
     TIMELINE_MAX_HEIGHT,
     TRACK_HEIGHT,
@@ -1261,3 +1265,55 @@ def test_the_three_views_are_drawn_at_the_ui_scale(scale):
     result = subprocess.run([sys.executable, "-c", _SCALE_PROBE], cwd=str(REPO_ROOT),
                             env=env, capture_output=True, text=True, timeout=120, check=False)
     assert result.returncode == 0, f"stdout={result.stdout!r} stderr={result.stderr!r}"
+
+
+# --------------------------------------------------------------------------
+# Re-detect
+# --------------------------------------------------------------------------
+
+def ranges_jobs(fake_runner) -> int:
+    return len(fake_runner.of_kind("ranges"))
+
+
+def test_redetect_asks_first_when_the_ranges_are_the_users_own(tab, controller, fake_runner):
+    controller.set_time_ranges(NAME, [("2:33", "23:05")])
+    asked: list[tuple[str, str]] = []
+    tab.confirm = lambda title, text: asked.append((title, text)) or True
+    jobs = ranges_jobs(fake_runner)
+    assert tab.panel.redetect_button.text() == REDETECT_TEXT and tab.panel.redetect_button.isEnabled()
+
+    tab.panel.redetect_button.click()
+
+    assert asked == [(REDETECT_TITLE, REDETECT_QUESTION.format(name=NAME))]
+    assert controller.entry(NAME).time_ranges is None
+    assert tab.status_text() == DETECTING_TEXT
+    assert ranges_jobs(fake_runner) == jobs + 1
+    assert controller.mass_undo() == ("redetect", 1)
+
+
+def test_redetect_answered_no_changes_nothing(tab, controller, fake_runner):
+    controller.set_time_ranges(NAME, [("2:33", "23:05")])
+    tab.confirm = lambda title, text: False
+    jobs = ranges_jobs(fake_runner)
+    tab.panel.redetect_button.click()
+    assert controller.entry(NAME).time_ranges.source == Source.MANUAL
+    assert ranges_jobs(fake_runner) == jobs
+
+
+def test_redetect_of_detected_ranges_asks_nothing(tab, controller):
+    def ask(title, text):
+        raise AssertionError("asked")
+    tab.confirm = ask
+    tab.panel.redetect_button.click()
+    assert controller.entry(NAME).time_ranges is None
+
+
+def test_redetect_needs_other_episodes_to_match_against(qapp, fake_runner, tmp_project):
+    controller = ProjectController(fake_runner, save_debounce_ms=10)
+    controller.open_folder(str(tmp_project([NAME])))
+    controller.entry(NAME).media.duration = DURATION
+    made = RangesTab(controller)
+    made.set_file(NAME)
+    assert not made.panel.redetect_button.isEnabled()
+    made.page().deleteLater()
+    controller.shutdown(timeout=0.5)

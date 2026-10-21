@@ -777,6 +777,90 @@ def test_only_the_last_mass_edit_is_undone_and_closing_the_folder_forgets_it(
     assert controller.undo_mass_edit() == []
 
 
+def redetect_project(tmp_project, names):
+    """Every file reviewed, with the user's own ranges (the intro detected
+    from 0:16, kept); auto-pilot off, so nothing analyses on its own."""
+    entries = [make_entry(name, crop=BOX, brightness=205, ranges=[(None, "00:16"), ("03:01", "09:55")],
+                          review=ReviewState.REVIEWED) for name in names]
+    return tmp_project(names, config=v2_config(entries, autopilot_enabled=False))
+
+
+def finish_ranges(controller, fake_runner, keep: dict) -> None:
+    analysis = RangesAnalysis(keep=keep, blocks={}, durations={name: DURATION for name in controller.names()})
+    fake_runner.finish(fake_runner.last("ranges"), RangesJobResult(analysis))
+    controller.drain_events()
+
+
+def test_a_ranges_redetect_hands_the_files_back_to_a_fresh_analysis(make_controller, fake_runner, tmp_project):
+    names = ["ep01.mkv", "ep02.mkv", "ep03.mkv"]
+    controller = make_controller()
+    controller.open_folder(str(redetect_project(tmp_project, names)))
+    assert fake_runner.of_kind("ranges") == [] and controller.can_redetect_ranges()
+    changed = Spy(controller.file_changed)
+
+    assert controller.redetect_time_ranges(["ep01.mkv", "ep02.mkv"]) == ["ep01.mkv", "ep02.mkv"]
+
+    for name in ("ep01.mkv", "ep02.mkv"):
+        assert controller.entry(name).time_ranges is None
+        assert controller.entry(name).review == ReviewState.PENDING          # not startable meanwhile
+    assert controller.entry("ep03.mkv").review == ReviewState.REVIEWED
+    assert len(fake_runner.of_kind("ranges")) == 1
+    assert set(changed.firsts) >= {"ep01.mkv", "ep02.mkv"}
+    assert controller.mass_undo() == ("redetect", 2)
+
+    finish_ranges(controller, fake_runner, {name: [("03:01", "09:55")] for name in names})
+    assert controller.entry("ep01.mkv").time_ranges == TimeRanges([TimeRange("03:01", "09:55")], Source.DETECTED)
+    assert controller.entry("ep01.mkv").review == ReviewState.PROPOSED
+    assert controller.entry("ep03.mkv").time_ranges.source == Source.MANUAL     # never overwritten
+
+
+def test_undoing_a_ranges_redetect_puts_back_the_ranges_and_review_marks(make_controller, fake_runner, tmp_project):
+    names = ["ep01.mkv", "ep02.mkv", "ep03.mkv"]
+    controller = make_controller()
+    controller.open_folder(str(redetect_project(tmp_project, names)))
+    before = controller.entry("ep01.mkv").time_ranges
+    controller.redetect_time_ranges(["ep01.mkv", "ep02.mkv"])
+    finish_ranges(controller, fake_runner, {name: [("03:01", "09:55")] for name in names})
+    controller.set_time_ranges("ep02.mkv", [("1:00", "2:00")])               # the user's own since
+
+    assert controller.undo_mass_edit() == ["ep01.mkv"]
+
+    assert controller.entry("ep01.mkv").time_ranges == before
+    assert controller.entry("ep01.mkv").review == ReviewState.REVIEWED
+    assert controller.entry("ep02.mkv").time_ranges == TimeRanges([TimeRange("1:00", "2:00")], Source.MANUAL)
+
+
+@pytest.mark.parametrize("ending", ["finished", "failed", "cancelled"])
+def test_a_file_without_ranges_reads_as_detecting_until_the_analysis_ends(
+        make_controller, fake_runner, tmp_project, ending):
+    names = ["ep01.mkv", "ep02.mkv", "ep03.mkv"]
+    controller = make_controller()
+    controller.open_folder(str(redetect_project(tmp_project, names)))
+    assert not controller.ranges_detecting("ep01.mkv")
+    controller.redetect_time_ranges(["ep01.mkv"])
+    assert controller.ranges_detecting("ep01.mkv")
+    assert not controller.ranges_detecting("ep02.mkv")                    # the user's own: never waits
+    changed = Spy(controller.file_changed)
+    if ending == "finished":
+        finish_ranges(controller, fake_runner, {})                         # nothing found: still None
+    else:
+        fake_runner.finish(fake_runner.last("ranges"), None, event_type=ending)
+        controller.drain_events()
+    assert controller.entry("ep01.mkv").time_ranges is None
+    assert not controller.ranges_detecting("ep01.mkv")
+    assert "ep01.mkv" in changed.firsts                                    # its views hear it is over
+
+
+def test_a_folder_of_one_file_has_nothing_to_redetect_ranges_against(make_controller, fake_runner, tmp_project):
+    controller = make_controller()
+    controller.open_folder(str(redetect_project(tmp_project, ["ep01.mkv"])))
+    before = controller.entry("ep01.mkv").time_ranges
+    assert not controller.can_redetect_ranges()
+    assert controller.redetect_time_ranges(["ep01.mkv"]) == []
+    assert controller.entry("ep01.mkv").time_ranges == before
+    assert fake_runner.of_kind("ranges") == [] and controller.mass_undo() is None
+
+
 def test_apply_crop_to_all_re_measures_and_drops_strips_per_file(
         make_controller, fake_runner, tmp_project, monkeypatch):
     crop_changes = []

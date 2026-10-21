@@ -79,6 +79,7 @@ Views import no `core` module (tests/ui/test_main_window.py), so
 from __future__ import annotations
 
 import math
+from collections.abc import Callable
 from dataclasses import dataclass
 
 from PyQt6.QtCore import QPointF, QRectF, Qt, pyqtSignal
@@ -89,7 +90,7 @@ from app.masking import speech_in_skips
 from app.state_text import format_duration
 from app.theme import tokens
 from app.time_spans import _merged, parse_clock, read_ranges  # noqa: F401  (re-exported: the tab's own names)
-from app.views.inspector_sections import Section, note_label, small_button
+from app.views.inspector_sections import Section, ask_yes_no, note_label, small_button
 from app.widgets.base import Button, KvRow, repolish
 
 # --- copy ------------------------------------------------------------------
@@ -99,9 +100,15 @@ NOTE_TEXT = ("Detected blocks come from audio fingerprints shared across the fol
 WARNING_TEXT = "⚠ Speech at {start}–{end} falls inside the {kind} block"
 UNREADABLE_TEXT = "⚠ A stored time range could not be read ({values}) — fix it or use whole file"
 NO_DURATION_TEXT = "Duration not scanned yet — the timeline is drawn once the file has been read."
+DETECTING_TEXT = "Detecting time ranges across the folder…"
 EXTEND_TEXT = "extend keep →"
 ADD_TEXT = "+ add range"
 WHOLE_FILE_TEXT = "use whole file"
+REDETECT_TEXT = "re-detect"
+REDETECT_TIP = "Detect this file's time ranges again, across the folder's episodes"
+REDETECT_UNAVAILABLE_TIP = "Time ranges are detected across episodes: this folder has only one"
+REDETECT_TITLE = "Re-detect time ranges"
+REDETECT_QUESTION = "Replace the time ranges you set for {name} with what detection finds now?"
 REMOVE_TEXT = "✕"
 DELETE_RANGE_TEXT = "Delete range"       # the track's right-click menu, on a keep span ...
 ADD_HERE_TEXT = "Add range here"         # ... and on a skip span
@@ -1057,13 +1064,15 @@ class KeepRow(KvRow):
 
 class RangesInspectorPanel(Section):
     """The Time ranges tab's slice of the inspector (ruling B4): one row per
-    keep range, "+ add range" and "use whole file".
+    keep range, "+ add range", "use whole file" and "re-detect" (the file's
+    ranges handed back to a fresh analysis of the folder).
 
     No hint offer (ruling C3) and no scope header -- the inspector's own
     header already says "◆ this episode only"."""
 
     add_requested = pyqtSignal()
     whole_file_requested = pyqtSignal()
+    redetect_requested = pyqtSignal()
     remove_requested = pyqtSignal(int)
 
     def __init__(self, parent: QWidget | None = None):
@@ -1078,8 +1087,11 @@ class RangesInspectorPanel(Section):
         self.add_button.clicked.connect(self.add_requested)
         self.whole_file_button = small_button(WHOLE_FILE_TEXT, "ghost")
         self.whole_file_button.clicked.connect(self.whole_file_requested)
+        self.redetect_button = small_button(REDETECT_TEXT, "ghost")
+        self.redetect_button.clicked.connect(self.redetect_requested)
         buttons.addWidget(self.add_button)
         buttons.addWidget(self.whole_file_button)
+        buttons.addWidget(self.redetect_button)
         buttons.addStretch(1)
         self.body.addWidget(self._buttons)
         self.edit_note = note_label(EDIT_NOTE)       # the track's gestures say nothing on their own
@@ -1106,6 +1118,11 @@ class RangesInspectorPanel(Section):
             self.body.insertWidget(index, row)
             self._rows.append(row)
         self._buttons.setEnabled(duration > 0)
+
+    def set_redetect_enabled(self, enabled: bool) -> None:
+        """Re-detecting needs other episodes to match against."""
+        self.redetect_button.setEnabled(enabled)
+        self.redetect_button.setToolTip(REDETECT_TIP if enabled else REDETECT_UNAVAILABLE_TIP)
 
     def keep_rows(self) -> list[tuple[str, str]]:
         return [(KEEP_KEY, row.value()) for row in self._rows]
@@ -1175,7 +1192,10 @@ class RangesTab:
         self.panel = RangesInspectorPanel()
         self.panel.add_requested.connect(self.add_range)
         self.panel.whole_file_requested.connect(self.use_whole_file)
+        self.panel.redetect_requested.connect(self.redetect)
         self.panel.remove_requested.connect(self.remove_range)
+        # A replaceable attribute, so a test answers without a modal.
+        self.confirm: Callable[[str, str], bool] = lambda title, text: ask_yes_no(self._page, title, text)
 
     # --- StageTab ---------------------------------------------------------
 
@@ -1206,6 +1226,7 @@ class RangesTab:
         self._sync_warnings()
         self._sync_status(entry, duration, unreadable)
         self.panel.set_ranges(self.timeline.keeps(), duration, unreadable=bool(unreadable))
+        self.panel.set_redetect_enabled(self._controller.can_redetect_ranges())
 
     # --- reading ----------------------------------------------------------
 
@@ -1255,6 +1276,21 @@ class RangesTab:
             self._controller.set_time_ranges(self._file, None)
         self.refresh()
 
+    def redetect(self) -> None:
+        """Hand the file's ranges back to detection
+        (`controller.redetect_time_ranges`): a fresh analysis of the folder
+        writes them. One question first when they are the user's own, which
+        it replaces; detection's own are simply measured again."""
+        entry = self._entry()
+        if entry is None or not self._controller.can_redetect_ranges():
+            return
+        stored = entry.time_ranges
+        own = stored is not None and stored.source.value in ("manual", "imported")
+        if own and not self.confirm(REDETECT_TITLE, REDETECT_QUESTION.format(name=self._file)):
+            return
+        self._controller.redetect_time_ranges([self._file])
+        self.refresh()
+
     # --- internals --------------------------------------------------------
 
     def _entry(self):
@@ -1283,13 +1319,16 @@ class RangesTab:
 
     def _sync_status(self, entry, duration: float, unreadable: list[str]) -> None:
         """Say why the timeline is not showing what the file stores -- an
-        unreadable stored range, or a duration nothing has measured yet
-        (a v1-migrated file whose metadata job has not landed reads as "no
-        ranges" otherwise). Nothing to say: the line goes."""
+        unreadable stored range, ranges an analysis is still detecting (the
+        track draws "whole file" meanwhile), or a duration nothing has
+        measured yet (a v1-migrated file whose metadata job has not landed
+        reads as "no ranges" otherwise). Nothing to say: the line goes."""
         if entry is None:
             text, tone = "", ""
         elif unreadable:
             text, tone = UNREADABLE_TEXT.format(values=", ".join(unreadable)), "warn"
+        elif self._controller.ranges_detecting(self._file):
+            text, tone = DETECTING_TEXT, ""
         elif duration <= 0:
             text, tone = NO_DURATION_TEXT, ""
         else:
