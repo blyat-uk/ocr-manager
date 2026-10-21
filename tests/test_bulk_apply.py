@@ -1,7 +1,9 @@
 """Bulk edits: one brightness or one crop box for every file of the folder
-(core.jobs.apply.apply_brightness_to_all / apply_crop_to_all), and one
-brightness for the files the user chose (apply_brightness_to, the Overview's
-paste).
+(core.jobs.apply.apply_brightness_to_all / apply_crop_to_all), and the
+Overview's mass edits of the files the user chose: one brightness
+(apply_brightness_to, its paste), each file its own time ranges
+(set_time_ranges_of, its mass drag), and putting back what either replaced
+(restore_values, its undo).
 
 Pinned here:
 - the targets are the file the user is on plus every file not skipped;
@@ -14,7 +16,9 @@ Pinned here:
   is flagged and not left reviewed;
 - a paste writes exactly the files chosen, skipped or not, each like a bulk
   edit's other targets, and leaves a value detection could never replace
-  anyway as it is.
+  anyway as it is;
+- a mass time-range edit does the same with each file's own ranges;
+- an undo puts back exactly the value a file had, source and all.
 """
 from __future__ import annotations
 
@@ -28,6 +32,8 @@ from core.jobs.apply import (
     brightness_is_stale,
     bulk_targets,
     recompute_all,
+    restore_values,
+    set_time_ranges_of,
 )
 from core.project import (
     Brightness,
@@ -166,6 +172,80 @@ def test_a_paste_naming_a_file_not_in_the_folder_writes_nothing():
     project = _project(_entry("a.mkv"))
     with pytest.raises(KeyError):
         apply_brightness_to(project, ["a.mkv", "gone.mkv"], 185)
+    assert project.files["a.mkv"].brightness == Brightness(200, Source.IMPORTED)
+
+
+# --------------------------------------------------------------------------
+# Time ranges, each file its own (the Overview's mass drag)
+# --------------------------------------------------------------------------
+
+def test_a_mass_range_edit_writes_each_file_its_own_ranges_as_manual():
+    project = _project(_entry("a.mkv"), _entry("b.mkv", skipped=True), _entry("c.mkv"))
+    written = set_time_ranges_of(project, {"a.mkv": [("03:01", "09:55")], "b.mkv": [(None, "09:00")]})
+    assert written == ["a.mkv", "b.mkv"]
+    assert project.files["a.mkv"].time_ranges == TimeRanges([TimeRange("03:01", "09:55")], Source.MANUAL)
+    assert project.files["b.mkv"].time_ranges == TimeRanges([TimeRange(None, "09:00")], Source.MANUAL)
+    assert project.files["c.mkv"].time_ranges == TimeRanges([TimeRange("02:16", "18:04")], Source.IMPORTED)
+
+
+def test_a_mass_range_edit_of_the_whole_file_is_stored_as_the_users_choice():
+    project = _project(_entry("a.mkv"))
+    set_time_ranges_of(project, {"a.mkv": None})
+    assert project.files["a.mkv"].time_ranges == TimeRanges([], Source.MANUAL)
+
+
+def test_a_mass_range_edit_changes_nothing_else_and_marks_nothing_reviewed():
+    project = _project(_entry("a.mkv", review=ReviewState.REVIEWED), _entry("b.mkv"))
+    set_time_ranges_of(project, {"a.mkv": [("03:01", "09:55")], "b.mkv": [("03:01", "09:55")]})
+    _settle(project)
+    assert project.files["a.mkv"].review == ReviewState.REVIEWED
+    assert project.files["b.mkv"].review == ReviewState.PROPOSED
+    assert project.files["b.mkv"].brightness == Brightness(200, Source.IMPORTED)
+    assert project.files["b.mkv"].crop == Crop(*BOX, Source.IMPORTED)
+
+
+def test_a_mass_range_edit_leaves_a_file_already_holding_those_ranges_as_its_own():
+    project = _project(_entry("a.mkv"))
+    project.files["a.mkv"].time_ranges = TimeRanges([TimeRange("03:01", "09:55")], Source.MANUAL)
+    assert set_time_ranges_of(project, {"a.mkv": [("03:01", "09:55")]}) == []
+
+
+def test_a_mass_range_edit_naming_a_file_not_in_the_folder_writes_nothing():
+    project = _project(_entry("a.mkv"))
+    with pytest.raises(KeyError):
+        set_time_ranges_of(project, {"a.mkv": [("03:01", "09:55")], "gone.mkv": None})
+    assert project.files["a.mkv"].time_ranges == TimeRanges([TimeRange("02:16", "18:04")], Source.IMPORTED)
+
+
+# --------------------------------------------------------------------------
+# Putting back what a mass edit replaced (the Overview's undo)
+# --------------------------------------------------------------------------
+
+def test_restoring_puts_back_each_value_source_and_all():
+    detected = Brightness(211, Source.DETECTED)
+    project = _project(_entry("a.mkv", brightness=detected), _entry("b.mkv", brightness=None))
+    apply_brightness_to(project, ["a.mkv", "b.mkv"], 185)
+    assert restore_values(project, "brightness", {"a.mkv": detected, "b.mkv": None}) == ["a.mkv", "b.mkv"]
+    assert project.files["a.mkv"].brightness == detected
+    assert project.files["b.mkv"].brightness is None
+
+
+def test_restoring_ranges_puts_back_a_copy_of_what_was_there():
+    project = _project(_entry("a.mkv"))
+    before = TimeRanges([TimeRange("02:16", "18:04")], Source.IMPORTED)
+    set_time_ranges_of(project, {"a.mkv": None})
+    restore_values(project, "time_ranges", {"a.mkv": before})
+    assert project.files["a.mkv"].time_ranges == before
+    before.ranges.append(TimeRange("20:00", None))
+    assert project.files["a.mkv"].time_ranges.ranges == [TimeRange("02:16", "18:04")]
+
+
+def test_restoring_writes_nothing_for_another_field_or_a_file_not_in_the_folder():
+    project = _project(_entry("a.mkv"))
+    with pytest.raises(ValueError):
+        restore_values(project, "crop", {"a.mkv": None})
+    with pytest.raises(KeyError):
+        restore_values(project, "brightness", {"a.mkv": None, "gone.mkv": None})
     assert project.files["a.mkv"].brightness == Brightness(200, Source.IMPORTED)
 
 

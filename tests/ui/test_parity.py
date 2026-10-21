@@ -290,6 +290,16 @@ PARITY = {
         "tests/ui/test_overview_strips.py::test_paste_sets_the_value_on_every_selected_file_and_reloads_their_images",
         "tests/test_bulk_apply.py::test_a_paste_writes_the_chosen_files_skipped_or_not_as_manual",
     ],
+    # One edge of one skipped section dragged on a selected row moves the
+    # same edge in every selected file, each file's other edge untouched;
+    # the page's Undo puts the last mass edit back exactly.
+    "Overview: drag one time-range edge in every selected file, and undo it": [
+        "tests/ui/test_overview_mass_ranges.py::test_the_intro_start_dragged_to_0_00_moves_every_intro_start_and_no_intro_end",
+        "tests/ui/test_overview_mass_ranges.py::test_sections_late_in_the_file_are_matched_from_its_end",
+        "tests/ui/test_overview_mass_ranges.py::test_dragging_the_intro_start_to_the_left_edge_moves_it_in_every_selected_file",
+        "tests/ui/test_controller.py::test_a_mass_range_edit_can_be_undone_exactly",
+        "tests/ui/test_overview_page.py::test_undo_shows_only_after_a_mass_edit_and_puts_it_back",
+    ],
 }
 
 MANUAL_CHECKS = {

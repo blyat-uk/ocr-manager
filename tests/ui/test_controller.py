@@ -691,6 +691,92 @@ def test_apply_brightness_to_files_already_holding_it_says_nothing(make_controll
     assert changed.firsts == []
 
 
+def test_set_time_ranges_of_writes_each_file_its_own_and_saves(make_controller, fake_runner, tmp_project):
+    folder = edit_project(tmp_project)
+    controller = make_controller()
+    controller.open_folder(str(folder))
+    changed = Spy(controller.file_changed)
+
+    written = controller.set_time_ranges_of({"ep01.mkv": [("00:10", "05:00")], "ep02.mkv": [(None, "04:00")]})
+
+    assert written == ["ep01.mkv", "ep02.mkv"]
+    assert controller.entry("ep01.mkv").time_ranges == TimeRanges([TimeRange("00:10", "05:00")], Source.MANUAL)
+    assert controller.entry("ep02.mkv").time_ranges == TimeRanges([TimeRange(None, "04:00")], Source.MANUAL)
+    assert controller.entry("ep01.mkv").review == ReviewState.PROPOSED          # nothing marked reviewed
+    assert set(changed.firsts) >= {"ep01.mkv", "ep02.mkv"}
+    assert wait_for(lambda: (saved(folder)["files"]["ep02.mkv"]["time_ranges"] or {}).get("source") == "manual",
+                    WAIT_MS)
+
+
+def test_a_paste_can_be_undone_exactly(make_controller, fake_runner, tmp_project):
+    folder = edit_project(tmp_project)
+    controller = make_controller()
+    controller.open_folder(str(folder))
+    announced = Spy(controller.mass_undo_changed)
+    assert controller.mass_undo() is None
+
+    controller.apply_brightness_to(["ep01.mkv", "ep02.mkv"], 185)
+    assert controller.mass_undo() == ("brightness", 2)
+    assert len(announced.calls) == 1
+    changed = Spy(controller.file_changed)
+
+    assert controller.undo_mass_edit() == ["ep01.mkv", "ep02.mkv"]
+
+    for name in ("ep01.mkv", "ep02.mkv"):
+        assert controller.entry(name).brightness == Brightness(205, Source.DETECTED)
+    assert controller.entry("ep01.mkv").review == ReviewState.PROPOSED
+    assert controller.entry("ep02.mkv").review == ReviewState.FLAGGED
+    assert set(changed.firsts) >= {"ep01.mkv", "ep02.mkv"}
+    assert controller.mass_undo() is None and len(announced.calls) == 2
+    assert wait_for(lambda: saved(folder)["files"]["ep01.mkv"]["brightness"] == {"value": 205, "source": "detected"},
+                    WAIT_MS)
+
+
+def test_a_mass_range_edit_can_be_undone_exactly(make_controller, fake_runner, tmp_project):
+    folder = edit_project(tmp_project)
+    controller = make_controller()
+    controller.open_folder(str(folder))
+    controller.set_time_ranges("ep02.mkv", [("00:30", "06:00")])
+    before = {name: controller.entry(name).time_ranges for name in ("ep01.mkv", "ep02.mkv")}
+
+    controller.set_time_ranges_of({"ep01.mkv": [("01:00", "05:00")], "ep02.mkv": None})
+    assert controller.mass_undo() == ("time_ranges", 2)
+    controller.undo_mass_edit()
+
+    assert {name: controller.entry(name).time_ranges for name in ("ep01.mkv", "ep02.mkv")} == before
+
+
+def test_undo_leaves_a_file_changed_since_the_mass_edit(make_controller, fake_runner, tmp_project):
+    folder = edit_project(tmp_project)
+    controller = make_controller()
+    controller.open_folder(str(folder))
+    controller.apply_brightness_to(["ep01.mkv", "ep02.mkv"], 185)
+    controller.set_brightness("ep02.mkv", 190)
+
+    assert controller.undo_mass_edit() == ["ep01.mkv"]
+
+    assert controller.entry("ep01.mkv").brightness == Brightness(205, Source.DETECTED)
+    assert controller.entry("ep02.mkv").brightness == Brightness(190, Source.MANUAL)
+
+
+def test_only_the_last_mass_edit_is_undone_and_closing_the_folder_forgets_it(
+        make_controller, fake_runner, tmp_project):
+    folder = edit_project(tmp_project)
+    controller = make_controller()
+    controller.open_folder(str(folder))
+    controller.apply_brightness_to(["ep01.mkv"], 185)
+    controller.apply_brightness_to(["ep01.mkv"], 185)               # wrote nothing: the undo stays
+    assert controller.mass_undo() == ("brightness", 1)
+    controller.set_time_ranges_of({"ep02.mkv": None})
+    assert controller.mass_undo() == ("time_ranges", 1)
+    controller.undo_mass_edit()
+    assert controller.entry("ep01.mkv").brightness == Brightness(185, Source.MANUAL)
+    controller.apply_brightness_to(["ep02.mkv"], 185)
+    controller.close_folder()
+    assert controller.mass_undo() is None
+    assert controller.undo_mass_edit() == []
+
+
 def test_apply_crop_to_all_re_measures_and_drops_strips_per_file(
         make_controller, fake_runner, tmp_project, monkeypatch):
     crop_changes = []

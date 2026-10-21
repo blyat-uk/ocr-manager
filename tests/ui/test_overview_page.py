@@ -11,7 +11,7 @@ from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QPushButton, QWidget
 
 from app.controller import ProjectController
-from app.views.overview import OVERVIEW_SECTIONS, OverviewPage, count_text
+from app.views.overview import OVERVIEW_SECTIONS, UNDO_TOOLTIP, OverviewPage, count_text
 
 NAMES = ["a.mkv", "b.mkv", "c.mkv"]
 
@@ -151,3 +151,38 @@ def test_a_page_needs_one_section_per_entry(controller):
     with pytest.raises(ValueError):
         OverviewPage(controller, lambda made: [StubSection(made)])
 
+
+# --------------------------------------------------------------------------
+# Undo
+# --------------------------------------------------------------------------
+
+def test_undo_shows_only_after_a_mass_edit_and_puts_it_back(page, controller):
+    assert page.undo_button.isHidden()
+    before = controller.entry("a.mkv").brightness
+    controller.apply_brightness_to(["a.mkv", "b.mkv"], 185)
+    settle()
+    assert not page.undo_button.isHidden()
+    assert page.undo_button.text() == "↶ Undo (2 files)"
+    assert page.undo_button.toolTip() == UNDO_TOOLTIP["brightness"].format(files="2 files")
+    page.undo_button.click()
+    settle()
+    assert controller.entry("a.mkv").brightness == before
+    assert page.undo_button.isHidden()
+
+
+def test_ctrl_z_undoes_the_last_mass_edit_from_inside_a_section(page, controller):
+    controller.set_time_ranges_of({"a.mkv": [("0:10", "1:00")]})
+    settle()
+    assert page.undo_button.text() == "↶ Undo (1 file)"
+    assert page.undo_button.toolTip() == UNDO_TOOLTIP["time_ranges"].format(files="1 file")
+    QTest.keyClick(page.sections()[2], Qt.Key.Key_Z, Qt.KeyboardModifier.ControlModifier)
+    assert controller.entry("a.mkv").time_ranges is None
+    assert page.undo_button.isHidden()
+
+
+def test_another_folder_has_nothing_to_undo(page, controller, tmp_project):
+    controller.apply_brightness_to(["a.mkv"], 185)
+    settle()
+    controller.open_folder(str(tmp_project(["x.mkv"])))
+    settle()
+    assert page.undo_button.isHidden()

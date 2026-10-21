@@ -125,6 +125,7 @@ Crops the frame can hold
 """
 from __future__ import annotations
 
+import copy
 from dataclasses import replace
 
 from core.detect import brightness as _brightness
@@ -799,6 +800,51 @@ def apply_brightness_to(project: Project, files: list[str], value: int) -> list[
         project.files[name].brightness = Brightness(int(value), Source.MANUAL)
         written.append(name)
     return written
+
+
+def set_time_ranges_of(project: Project,
+                       changes: dict[str, list[tuple[str | None, str | None]] | None]) -> list[str]:
+    """MANUAL time ranges for many files at once, each its own (the
+    Overview's mass drag: one edge moved in every selected file); the files
+    written, in the order given. None (or []) is the whole file, stored as
+    set_manual_time_ranges stores it.
+
+    Each file gets its ranges and nothing else, as a bulk edit's other
+    targets do: a REVIEWED mark stays, none is added, and recompute_all
+    derives the state. A file already holding exactly these ranges as MANUAL
+    is left as it is. KeyError, before anything is written, for a file not
+    in the project."""
+    for name in changes:
+        if name not in project.files:
+            raise KeyError(name)
+    written = []
+    for name, ranges in changes.items():
+        new = TimeRanges([TimeRange(start, end) for start, end in (ranges or [])], Source.MANUAL)
+        if project.files[name].time_ranges == new:
+            continue
+        project.files[name].time_ranges = new
+        written.append(name)
+    return written
+
+
+RESTORABLE_FIELDS = ("brightness", "time_ranges")
+
+
+def restore_values(project: Project, field: str, values: dict) -> list[str]:
+    """Put back the `field` values a mass edit replaced (the Overview's
+    undo): each file gets a copy of exactly the value it had, source and all
+    (None too). The value only, as the mass edit wrote the value only;
+    recompute_all derives the state. ValueError for a field no mass edit
+    writes; KeyError, before anything is written, for a file not in the
+    project. The files written, in the order given."""
+    if field not in RESTORABLE_FIELDS:
+        raise ValueError(f"no mass edit writes {field!r}")
+    for name in values:
+        if name not in project.files:
+            raise KeyError(name)
+    for name, value in values.items():
+        setattr(project.files[name], field, copy.deepcopy(value))
+    return list(values)
 
 
 def apply_crop_to_all(project: Project, source: str, box: tuple[int, int, int, int]) -> list[str]:

@@ -296,6 +296,43 @@ def with_range_at(keeps, time: float, duration: float) -> list[tuple[float, floa
     return sorted([*keeps, (float(start), float(end))])
 
 
+def clamped_bound(bounds, duration: float, index: int, seconds: float) -> float:
+    """Boundary `index` of `bounds` (keep starts and ends, in order) moved to
+    `seconds`, snapped to a whole second and kept inside its neighbours and
+    [0, duration]. It may land right on a neighbour, and a move past one
+    lands on it: that closes the span between them (see `bound_keeps`).
+
+    Not while one keep is all there is: its two ends stop MIN_SPAN apart,
+    because closing it would leave no keep, which is stored as the whole
+    file -- the opposite of what the drag asked for.
+
+    Every boundary it can reach is a landing point of its own, and a snapped
+    value nearer to one than SNAP_SECONDS takes it. That is for the file's
+    end: a duration is frames / fps and lands between whole seconds, so
+    snapping alone could never reach it, nor close a keep that runs to it --
+    the boundary would stop a fraction of a second short, leaving a skip
+    sliver too narrow to grab and an OCR run that ends early, or a scrap of
+    keep the run still reads."""
+    last = index + 1 >= len(bounds)
+    apart = MIN_SPAN if len(bounds) < 4 else 0.0
+    low = bounds[index - 1] + apart if index > 0 else 0.0
+    high = duration if last else bounds[index + 1] - apart
+    snapped = round(float(seconds) / SNAP_SECONDS) * SNAP_SECONDS
+    value = max(low, min(high, snapped))
+    # The one keep's MIN_SPAN-short limit is a stop, not a boundary to land on.
+    landings = (low, high) if not apart else (low,) if index == 0 else (high,)
+    nearest = min(landings, key=lambda landing: abs(landing - value))
+    return float(nearest if abs(nearest - value) < SNAP_SECONDS else value)
+
+
+def bound_keeps(bounds) -> list[tuple[float, float]]:
+    """The keep spans `bounds` (keep starts and ends, in order) draw. A
+    boundary moved onto its neighbour has closed the span between them: a
+    keep of no length is gone and two keeps that touch are one."""
+    pairs = [(bounds[index], bounds[index + 1]) for index in range(0, len(bounds) - 1, 2)]
+    return _merged([(start, end) for start, end in pairs if end > start])
+
+
 def entry_of(controller, name: str | None):
     """The selected file's entry, or None when nothing is selected or the
     folder no longer holds it (the queue picks another file next)."""
@@ -364,7 +401,13 @@ class Timeline(QWidget):
 
     `lane=False` (compact mode only) is the track alone: TRACK_HEIGHT tall,
     no speech lane drawn and no speech warnings worked out (`warnings()` is
-    empty), for a list of every file in the folder (the Overview)."""
+    empty), for a list of every file in the folder (the Overview).
+
+    The Overview edits many files' ranges at once, and a compact track stays
+    read-only for it: the Overview shows the track's grips
+    (`set_grips_shown`), finds the one pressed (`grip_at`) and draws its
+    gesture on every track it moves (`preview`), but the gesture and its
+    commit are the Overview's."""
 
     seek_requested = pyqtSignal(float)        # compact click: "the user pointed at t"
     committed = pyqtSignal()                  # an edit reached the controller
@@ -390,6 +433,8 @@ class Timeline(QWidget):
         self._marks: list[float] = []
         self._mark_override: list[float] | None = None   # set_marks; None: the crop samples
         self._drag: int | None = None
+        self._grips_shown = False                        # compact: the Overview's selected row
+        self._previewing = False                         # the Overview's gesture owns the boundaries
         self._position: float | None = None
         self._warnings: list[SpeechWarning] = []
         self._warnings_key: tuple | None = None
@@ -424,7 +469,7 @@ class Timeline(QWidget):
         crop = evidence.get("crop") or {}
         self._duration = self._read_duration(entry, ranges)
         self._keeps, self._unreadable = read_ranges(entry, self._duration)
-        if self._drag is None:                      # a drag owns the boundaries until it ends
+        if self._drag is None and not self._previewing:     # a gesture owns the boundaries until it ends
             self._bounds = [value for span in self._drawn_keeps() for value in span]
         self._blocks = [block for block in (ranges.get("blocks") or []) if _block_span(block)]
         self._envelope = [float(value) for value in (audio.get("envelope") or [])]
@@ -480,8 +525,35 @@ class Timeline(QWidget):
 
     def grips(self) -> list[float]:
         """The boundary times a grip sits on -- none in compact mode, which
-        is strictly read-only (ruling B5)."""
-        return list(self._bounds) if self.editable else []
+        is strictly read-only (ruling B5), unless the Overview shows them
+        (`set_grips_shown`)."""
+        return list(self._bounds) if self.editable or self._grips_shown else []
+
+    def set_grips_shown(self, shown: bool) -> None:
+        """Compact mode: draw the grips (and answer `grip_at`) for a gesture
+        the Overview runs. The track itself still edits nothing."""
+        if bool(shown) != self._grips_shown:
+            self._grips_shown = bool(shown)
+            self.update()
+
+    def grip_at(self, x: float) -> int | None:
+        """The boundary whose grip is under `x` (pixels across the track), or
+        None -- always None while no grip is shown."""
+        return self._grip_at(x) if self.grips() else None
+
+    def drawn_keeps(self) -> list[tuple[float, float]]:
+        """The keep spans as stored -- the whole file as one span when
+        nothing is -- whatever a gesture is drawing meanwhile."""
+        return self._drawn_keeps()
+
+    def preview(self, bounds) -> None:
+        """Draw `bounds` (keep starts and ends) instead of what is stored,
+        until `preview(None)` -- a gesture on another track that moves this
+        one too. Refreshes in between keep it drawn."""
+        self._previewing = bounds is not None
+        self._bounds = (list(bounds) if bounds is not None
+                        else [value for span in self._drawn_keeps() for value in span])
+        self.update()
 
     def spans(self) -> list[Span]:
         """The track's blocks in time order: the keep ranges and the gaps
@@ -551,12 +623,10 @@ class Timeline(QWidget):
 
         A boundary dragged onto its neighbour has closed the span between
         them: a keep of no length is gone and two keeps that touch are one.
-        That happens here, not in `_bounds`, which stays as dragged: the held
-        grip keeps its index, so dragging back off the neighbour before the
-        release brings the span back."""
-        bounds = self._bounds
-        pairs = [(bounds[index], bounds[index + 1]) for index in range(0, len(bounds) - 1, 2)]
-        return _merged([(start, end) for start, end in pairs if end > start])
+        That happens here (`bound_keeps`), not in `_bounds`, which stays as
+        dragged: the held grip keeps its index, so dragging back off the
+        neighbour before the release brings the span back."""
+        return bound_keeps(self._bounds)
 
     def _grip_at(self, x: float) -> int | None:
         near = [(abs(self.x_for(time) - x), index) for index, time in enumerate(self._bounds)]
@@ -566,33 +636,8 @@ class Timeline(QWidget):
         return index if distance <= GRIP_GRAB else None
 
     def _clamped(self, index: int, seconds: float) -> float:
-        """A boundary snapped to a whole second and kept inside its
-        neighbours and [0, duration]. It may land right on a neighbour, and
-        a drag past one lands on it: that closes the span between them (see
-        `_drag_keeps`).
-
-        Not while one keep is all there is: its two ends stop MIN_SPAN
-        apart, because closing it would leave no keep, which is stored as
-        the whole file -- the opposite of what the drag asked for.
-
-        Every boundary it can reach is a landing point of its own, and a
-        snapped value nearer to one than SNAP_SECONDS takes it. That is for
-        the file's end: a duration is frames / fps and lands between whole
-        seconds, so snapping alone could never reach it, nor close a keep
-        that runs to it -- the boundary would stop a fraction of a second
-        short, leaving a skip sliver too narrow to grab and an OCR run that
-        ends early, or a scrap of keep the run still reads."""
-        bounds = self._bounds
-        last = index + 1 >= len(bounds)
-        apart = MIN_SPAN if len(bounds) < 4 else 0.0
-        low = bounds[index - 1] + apart if index > 0 else 0.0
-        high = self._duration if last else bounds[index + 1] - apart
-        snapped = round(float(seconds) / SNAP_SECONDS) * SNAP_SECONDS
-        value = max(low, min(high, snapped))
-        # The one keep's MIN_SPAN-short limit is a stop, not a boundary to land on.
-        landings = (low, high) if not apart else (low,) if index == 0 else (high,)
-        nearest = min(landings, key=lambda landing: abs(landing - value))
-        return float(nearest if abs(nearest - value) < SNAP_SECONDS else value)
+        """A boundary dragged to `seconds`, where it may go (`clamped_bound`)."""
+        return clamped_bound(self._bounds, self._duration, index, seconds)
 
     def mousePressEvent(self, event) -> None:
         if self.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents):
@@ -746,7 +791,7 @@ class Timeline(QWidget):
         if not self.editable:
             for time in self._marks:
                 self._paint_mark(painter, rect, time)
-        if self.editable:
+        if self.grips():
             for time in self._bounds:
                 x = self.x_for(time)
                 painter.fillRect(QRectF(x - GRIP_WIDTH / 2, rect.top(), GRIP_WIDTH, rect.height()),

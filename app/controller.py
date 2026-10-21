@@ -155,6 +155,7 @@ open_folder) and DETECTION_KINDS are re-exported here.
 """
 from __future__ import annotations
 
+import copy
 import dataclasses
 import logging
 import os
@@ -271,6 +272,16 @@ def _non_empty_file(path: str) -> bool:
         return False
 
 
+@dataclasses.dataclass(frozen=True)
+class _MassUndo:
+    """The last mass edit (the Overview's paste or mass drag): the field it
+    wrote, and per file the value it replaced and the one it wrote -- a file
+    no longer holding the latter was edited since and is not put back."""
+
+    field: str                       # "brightness" | "time_ranges"
+    before: dict
+    after: dict
+
 
 class ProjectController(QObject):
     # Job kinds that are detections (crop, brightness, ranges, audio_profile, lines): what "pause
@@ -295,6 +306,7 @@ class ProjectController(QObject):
     logs_cleared = pyqtSignal()                 # logs restarted (a run start keeps "Detections"): re-read log_keys()
     save_failed = pyqtSignal(str)               # message; the values stay in memory
     project_saved = pyqtSignal()                # .ocr.json written: whatever save_failed said is over
+    mass_undo_changed = pyqtSignal()            # what undo_mass_edit() would put back changed
 
     def __init__(self, runner_factory: Callable[[Callable[[JobEvent], None]], JobRunner] = default_runner_factory,
                  parent: QObject | None = None, *, save_debounce_ms: int = 500, drain_interval_ms: int = 30,
@@ -333,6 +345,7 @@ class ProjectController(QObject):
         self._proof_outstanding: dict[str, int] = {}
         self._proof_stale: dict[str, int] = {}          # proofs of removed entries, still to end: never reported
         self._clipboard: dict | None = None
+        self._mass_undo: _MassUndo | None = None        # the Overview's last mass edit, to put back
         self._done: set[str] = set()
         self._user_paused = False
         self._run: RunTracker | None = None
@@ -885,14 +898,61 @@ class ProjectController(QObject):
         return targets
 
     def apply_brightness_to(self, names: list[str], value: int) -> list[str]:
-        """One MANUAL brightness for the files the user chose (see
-        core.jobs.apply.apply_brightness_to); the files written. KeyError,
-        writing nothing, for a file not in the folder."""
+        """One MANUAL brightness for the files the user chose (the Overview's
+        paste, core.jobs.apply.apply_brightness_to); the files written.
+        KeyError, writing nothing, for a file not in the folder. A mass edit:
+        `undo_mass_edit` puts it back."""
         project, _ = self._require()
+        before = {name: copy.deepcopy(project.files[name].brightness) for name in names if name in project.files}
         written = rules.apply_brightness_to(project, list(names), value)
-        if written:
-            self._after_bulk_edit(written)
+        self._after_mass_edit("brightness", before, written)
         return written
+
+    def set_time_ranges_of(self, changes: dict[str, list[tuple[str | None, str | None]] | None]) -> list[str]:
+        """MANUAL time ranges for many files, each its own (the Overview's
+        mass drag, core.jobs.apply.set_time_ranges_of); the files written.
+        KeyError, writing nothing, for a file not in the folder. A mass edit:
+        `undo_mass_edit` puts it back."""
+        project, _ = self._require()
+        before = {name: copy.deepcopy(project.files[name].time_ranges) for name in changes if name in project.files}
+        written = rules.set_time_ranges_of(project, dict(changes))
+        self._after_mass_edit("time_ranges", before, written)
+        return written
+
+    def mass_undo(self) -> tuple[str, int] | None:
+        """What `undo_mass_edit` would put back: ("brightness" or
+        "time_ranges", how many files the last mass edit wrote), or None."""
+        undo = self._mass_undo
+        return None if undo is None else (undo.field, len(undo.before))
+
+    def undo_mass_edit(self) -> list[str]:
+        """Put back what the last mass edit replaced, source and all
+        (core.jobs.apply.restore_values), in every file still holding what it
+        wrote: a file edited since, or gone, keeps what it has. Only the last
+        mass edit is kept, and only until the folder closes. The files put
+        back."""
+        undo, self._mass_undo = self._mass_undo, None
+        if undo is None:
+            return []
+        files = self._require()[0].files
+        names = [name for name in undo.before
+                 if name in files and getattr(files[name], undo.field) == undo.after[name]]
+        restored = rules.restore_values(self._project, undo.field, {name: undo.before[name] for name in names})
+        if restored:
+            self._after_bulk_edit(restored)
+        self.mass_undo_changed.emit()
+        return restored
+
+    def _after_mass_edit(self, field: str, before: dict, written: list[str]) -> None:
+        """A mass edit that wrote something replaces the undo with its own;
+        one that wrote nothing leaves the last one in place."""
+        if not written:
+            return
+        files = self._project.files
+        self._mass_undo = _MassUndo(field, {name: before[name] for name in written},
+                                    {name: copy.deepcopy(getattr(files[name], field)) for name in written})
+        self._after_bulk_edit(written)
+        self.mass_undo_changed.emit()
 
     def apply_crop_to_all(self, name: str, box: tuple[int, int, int, int]) -> list[str]:
         """One MANUAL crop box for every bulk target, cut to each file's
