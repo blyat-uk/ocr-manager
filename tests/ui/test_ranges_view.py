@@ -486,6 +486,121 @@ def test_the_edited_ranges_round_trip_into_the_ocr_call(tab, controller):
     assert call.time_ranges == [("5:00", "")]
 
 
+# --- a grip dropped on the boundary beyond it removes the span between -----
+
+MIDDLE = (("2:33", "10:00"), ("12:00", "14:00"), ("16:00", "23:05"))
+
+
+def give_ranges(controller, tab, *ranges) -> None:
+    """Store `ranges` as text (None is an open start or end, which
+    `give_values`' whole-second clocks cannot say) and redraw."""
+    controller.entry(NAME).time_ranges = TimeRanges(
+        [TimeRange(start, end) for start, end in ranges], Source.DETECTED)
+    tab.refresh()
+    settle()
+
+
+def test_dragging_the_last_keeps_start_past_the_end_removes_it(tab, controller, duration):
+    """The user's case: a keep left after the outro (a next-episode preview)
+    dragged away must go, not stop a second short as a scrap that still
+    gets OCR'd."""
+    give_ranges(controller, tab, ("2:33", "23:05"), ("27:00", None))
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 1620.0, 5_000.0)
+    assert calls.calls == [(NAME, [("2:33", "23:05")])]
+    assert controller.entry(NAME).time_ranges.source == Source.MANUAL
+    assert tab.timeline.grips() == [INTRO_END, OUTRO_START]
+    assert [(span.start, span.end, span.keep) for span in tab.timeline.spans()] == [
+        (0.0, INTRO_END, False), (INTRO_END, OUTRO_START, True), (OUTRO_START, duration, False)]
+    project = controller.project
+    assert ocr_call_for(project.files[NAME], project.folder, project.path).time_ranges == [("2:33", "23:05")]
+
+
+def test_the_last_keeps_start_dropped_within_a_second_of_the_end_removes_it(tab, controller, duration):
+    """A fractional duration is no whole second: the grip can only snap near it."""
+    give_ranges(controller, tab, ("2:33", "23:05"), ("27:00", None))
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 1620.0, tab.timeline.x_for(duration - 0.4))
+    assert calls.calls == [(NAME, [("2:33", "23:05")])]
+
+
+@pytest.mark.parametrize("to_x", [0.0, -400.0], ids=["edge", "past"])
+def test_dragging_the_first_keeps_end_to_the_start_removes_it(tab, controller, to_x):
+    give_ranges(controller, tab, (None, "1:00"), ("2:33", "23:05"))
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 60.0, to_x)
+    assert calls.calls == [(NAME, [("2:33", "23:05")])]
+
+
+@pytest.mark.parametrize("onto", [840.0, 840.0 - 0.4, 900.0], ids=["onto", "within-a-second", "past"])
+def test_dragging_a_keeps_start_onto_its_end_removes_it(tab, controller, onto):
+    give_ranges(controller, tab, *MIDDLE)
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 720.0, tab.timeline.x_for(onto))
+    assert calls.calls == [(NAME, [("2:33", "10:00"), ("16:00", "23:05")])]
+    assert controller.entry(NAME).time_ranges.source == Source.MANUAL
+    assert tab.timeline.grips() == [INTRO_END, 600.0, 960.0, OUTRO_START]
+
+
+@pytest.mark.parametrize("onto", [720.0, 720.0 + 0.4, 660.0], ids=["onto", "within-a-second", "past"])
+def test_dragging_a_keeps_end_onto_its_start_removes_it(tab, controller, onto):
+    give_ranges(controller, tab, *MIDDLE)
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 840.0, tab.timeline.x_for(onto))
+    assert calls.calls == [(NAME, [("2:33", "10:00"), ("16:00", "23:05")])]
+
+
+@pytest.mark.parametrize("onto", [720.0, 720.0 - 0.4], ids=["onto", "within-a-second"])
+def test_dragging_a_keeps_end_onto_the_next_keeps_start_joins_them(tab, controller, onto):
+    give_ranges(controller, tab, ("2:33", "10:00"), ("12:00", "23:05"))
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 600.0, tab.timeline.x_for(onto))
+    assert calls.calls == [(NAME, [("2:33", "23:05")])]
+    assert controller.entry(NAME).time_ranges.source == Source.MANUAL
+    assert tab.timeline.grips() == [INTRO_END, OUTRO_START]
+
+
+@pytest.mark.parametrize("onto", [600.0, 600.0 + 0.4], ids=["onto", "within-a-second"])
+def test_dragging_a_keeps_start_onto_the_previous_keeps_end_joins_them(tab, controller, onto):
+    give_ranges(controller, tab, ("2:33", "10:00"), ("12:00", "23:05"))
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 720.0, tab.timeline.x_for(onto))
+    assert calls.calls == [(NAME, [("2:33", "23:05")])]
+
+
+def test_joining_two_keeps_into_the_whole_file_stores_none(tab, controller, duration):
+    give_ranges(controller, tab, (None, "10:00"), ("12:00", None))
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, 600.0, tab.timeline.x_for(720.0))
+    assert calls.calls == [(NAME, None)]
+    assert controller.entry(NAME).time_ranges.source == Source.MANUAL
+    assert controller.entry(NAME).time_ranges.ranges == []
+    assert [(span.start, span.end, span.keep) for span in tab.timeline.spans()] == [(0.0, duration, True)]
+
+
+def test_a_removal_previews_live_and_dragging_back_before_release_loses_nothing(tab, controller, duration):
+    give_ranges(controller, tab, *MIDDLE)
+    calls = Calls(controller, "set_time_ranges")
+    timeline = tab.timeline
+    press(timeline, QPointF(timeline.x_for(720.0), 26.0))
+    drag_to(timeline, QPointF(timeline.x_for(840.0), 26.0))
+    assert calls.calls == []
+    assert [(span.start, span.end, span.keep) for span in timeline.spans()] == [
+        (0.0, INTRO_END, False), (INTRO_END, 600.0, True), (600.0, 960.0, False),
+        (960.0, OUTRO_START, True), (OUTRO_START, duration, False)]
+    drag_to(timeline, QPointF(timeline.x_for(780.0), 26.0))
+    release(timeline, QPointF(timeline.x_for(780.0), 26.0))
+    assert calls.calls == [(NAME, [("2:33", "10:00"), ("13:00", "14:00"), ("16:00", "23:05")])]
+
+
+def test_the_only_keeps_end_stops_a_second_after_its_start(tab, controller):
+    """An empty list is the whole file: dragging the last keep away would OCR
+    everything the user was closing it down on."""
+    calls = Calls(controller, "set_time_ranges")
+    drag_grip(tab.timeline, OUTRO_START, -400.0)
+    assert calls.calls == [(NAME, [("2:33", "2:34")])]
+
+
 # --------------------------------------------------------------------------
 # Speech lane and warnings
 # --------------------------------------------------------------------------

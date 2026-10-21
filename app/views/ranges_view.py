@@ -47,10 +47,20 @@ Editing (edit mode only)
     open start, so the stored value says "to the end of the file" rather
     than pinning a duration the metadata may still refine.
 
+    A grip dragged onto the boundary on its other side closes the span
+    between them. A keep's start onto its own end removes that keep, and
+    the skips either side become one -- how a short "next episode" preview
+    after the outro is skipped, instead of leaving a second of keep the run
+    still reads; a keep's end onto the next keep's start closes the skip,
+    and the two keeps become one. The track shows the merge while the grip
+    is held, so dragging back off the neighbour brings the span back, and
+    the release commits it. The one keep left is the exception: its two
+    ends stop MIN_SPAN apart, because no keep at all is stored as the whole
+    file -- the opposite of what dragging it shut asks for.
+
     A right-click on the track (`context_menu`) deletes the keep range under
     it, or adds a range in the skipped block under it (`with_range_at`),
-    through the same commit. A drag never removes a range: a boundary stops
-    MIN_SPAN short of its neighbour.
+    through the same commit.
 
 Ruling C3: no hint offer for time ranges -- an intro's length is the
 folder's business (the detector already shares fingerprints across it), not
@@ -159,7 +169,7 @@ BUTTON_GAP = tokens.px(6)             # "+ add range" / "use whole file"
 # --- editing ---------------------------------------------------------------
 
 SNAP_SECONDS = 1                      # every boundary lands on a whole second
-MIN_SPAN = 1.0                        # and no two boundaries land on the same one
+MIN_SPAN = 1.0                        # the shortest range an add makes, and the one keep left's
 ADD_RANGE_SECONDS = 60.0              # "+ add range" adds a minute
 
 
@@ -518,9 +528,16 @@ class Timeline(QWidget):
         return self._keeps or ([(0.0, self._duration)] if self._duration > 0 else [])
 
     def _drag_keeps(self) -> list[tuple[float, float]]:
-        """The keep spans as drawn right now -- the live ones during a drag."""
+        """The keep spans as drawn right now -- the live ones during a drag.
+
+        A boundary dragged onto its neighbour has closed the span between
+        them: a keep of no length is gone and two keeps that touch are one.
+        That happens here, not in `_bounds`, which stays as dragged: the held
+        grip keeps its index, so dragging back off the neighbour before the
+        release brings the span back."""
         bounds = self._bounds
-        return [(bounds[index], bounds[index + 1]) for index in range(0, len(bounds) - 1, 2)]
+        pairs = [(bounds[index], bounds[index + 1]) for index in range(0, len(bounds) - 1, 2)]
+        return _merged([(start, end) for start, end in pairs if end > start])
 
     def _grip_at(self, x: float) -> int | None:
         near = [(abs(self.x_for(time) - x), index) for index, time in enumerate(self._bounds)]
@@ -531,22 +548,32 @@ class Timeline(QWidget):
 
     def _clamped(self, index: int, seconds: float) -> float:
         """A boundary snapped to a whole second and kept inside its
-        neighbours and [0, duration], never closer than MIN_SPAN to either --
-        a zero-length range would be a range the user cannot see or grab.
+        neighbours and [0, duration]. It may land right on a neighbour, and
+        a drag past one lands on it: that closes the span between them (see
+        `_drag_keeps`).
 
-        The file's own end is a landing point of its own: a duration is
-        frames / fps and lands between whole seconds, so snapping alone could
-        never reach it and "to the end of the file" would be undraggable --
-        the last boundary would stop a fraction of a second short, leaving a
-        skip sliver too narrow to grab and an OCR run that ends early."""
-        last = index + 1 >= len(self._bounds)
-        low = self._bounds[index - 1] + MIN_SPAN if index > 0 else 0.0
-        high = self._duration if last else self._bounds[index + 1] - MIN_SPAN
+        Not while one keep is all there is: its two ends stop MIN_SPAN
+        apart, because closing it would leave no keep, which is stored as
+        the whole file -- the opposite of what the drag asked for.
+
+        Every boundary it can reach is a landing point of its own, and a
+        snapped value nearer to one than SNAP_SECONDS takes it. That is for
+        the file's end: a duration is frames / fps and lands between whole
+        seconds, so snapping alone could never reach it, nor close a keep
+        that runs to it -- the boundary would stop a fraction of a second
+        short, leaving a skip sliver too narrow to grab and an OCR run that
+        ends early, or a scrap of keep the run still reads."""
+        bounds = self._bounds
+        last = index + 1 >= len(bounds)
+        apart = MIN_SPAN if len(bounds) < 4 else 0.0
+        low = bounds[index - 1] + apart if index > 0 else 0.0
+        high = self._duration if last else bounds[index + 1] - apart
         snapped = round(float(seconds) / SNAP_SECONDS) * SNAP_SECONDS
         value = max(low, min(high, snapped))
-        if last and self._duration - value < SNAP_SECONDS:
-            value = self._duration
-        return float(value)
+        # The one keep's MIN_SPAN-short limit is a stop, not a boundary to land on.
+        landings = (low, high) if not apart else (low,) if index == 0 else (high,)
+        nearest = min(landings, key=lambda landing: abs(landing - value))
+        return float(nearest if abs(nearest - value) < SNAP_SECONDS else value)
 
     def mousePressEvent(self, event) -> None:
         if event.button() != Qt.MouseButton.LeftButton:
@@ -575,9 +602,10 @@ class Timeline(QWidget):
         self.update()
 
     def mouseReleaseEvent(self, event) -> None:
-        """A gesture that moved a boundary commits; one that did not commits
-        nothing at all. Writing the same times back would still be a MANUAL
-        write -- it would freeze a detected value against every later
+        """A gesture that moved a boundary commits the keeps as the track
+        shows them, a span it closed gone (`_drag_keeps`); one that did not
+        commits nothing at all. Writing the same times back would still be a
+        MANUAL write -- it would freeze a detected value against every later
         detection, which is not what a stray click on a grip asks for."""
         if self._drag is None or event.button() != Qt.MouseButton.LeftButton:
             return
