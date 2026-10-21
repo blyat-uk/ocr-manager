@@ -81,6 +81,10 @@ SOURCE_CAPTION = {                    # entry.time_ranges.source.value -> what t
 # How far apart (seconds) two skipped sections may sit, not overlapping, and
 # still be taken for the same one in two files.
 MATCH_SLACK = 5.0
+# The block kinds that say which section it is. Detection calls any other
+# matched block "repeat" -- the same intro can be "intro" in one episode and
+# "repeat" in the next -- so that one steers nothing.
+MATCHED_KINDS = ("intro", "outro")
 
 
 def ranges_caption(entry, timeline: Timeline) -> tuple[str, str]:
@@ -151,11 +155,11 @@ def matching_edge(reference: Track, index: int, target: Track) -> int | None:
     section. None when `target` has none -- it is left alone.
 
     The matching section is, among the target's on that side: of the same
-    kind when the reference's has one detection named and the target has
-    such a section; then the one overlapping it most -- measured from the
-    file's start for a section in the first half of the reference, from its
-    end for one in the second half -- or, overlapping none, the nearest
-    within MATCH_SLACK seconds. An empty section (a keep running from 0:00,
+    kind when the reference's is one detection named intro or outro
+    (MATCHED_KINDS) and the target has such a section; then the one
+    overlapping it most -- measured from the file's start for a section in
+    the first half of the reference, from its end for one in the second
+    half -- or, overlapping none, the nearest within MATCH_SLACK seconds. An empty section (a keep running from 0:00,
     or to the end) matches only an empty one at the same end of the file."""
     section = _section(reference, index)
     candidates = [(edge, _section(target, edge)) for edge in range(index % 2, len(target.bounds), 2)]
@@ -167,7 +171,7 @@ def matching_edge(reference: Track, index: int, target: Track) -> int | None:
     start, end = _anchored(reference, section, from_end)
     candidates = [(edge, other) for edge, other in candidates if not _empty(other)]
     kind = reference.kinds.get(section, "")
-    if kind and any(target.kinds.get(other, "") == kind for _edge, other in candidates):
+    if kind in MATCHED_KINDS and any(target.kinds.get(other, "") == kind for _edge, other in candidates):
         candidates = [(edge, other) for edge, other in candidates if target.kinds.get(other, "") == kind]
     best, best_overlap = None, -MATCH_SLACK
     for edge, other in candidates:

@@ -84,6 +84,15 @@ def test_a_section_of_the_same_kind_wins_over_one_that_overlaps_more():
     assert matching_edge(reference, INTRO_START, target) == 3      # the intro's start, not the recap's
 
 
+def test_a_plain_repeat_label_says_nothing_about_which_section_it_is():
+    """Detection labels a matched block "repeat" when it is not at an edge of
+    the file -- the same intro can be "intro" in one episode and "repeat" in
+    another. Only intro and outro steer the match."""
+    reference = track([(0, 16), (181, 595)], kinds={(16.0, 181.0): "repeat"})
+    target = track([(0, 16), (181, 595)], kinds={(16.0, 181.0): "intro", (595.0, D): "repeat"})
+    assert matching_edge(reference, INTRO_START, target) == INTRO_START
+
+
 def test_a_keep_running_from_0_00_matches_only_another_keep_running_from_0_00():
     reference = track([(0, 600)])
     assert moved(reference, 0, 10.0, track([(0, 590)])) == [(10, 590)]
