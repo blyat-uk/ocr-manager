@@ -1,12 +1,14 @@
 """Automatic intro/outro/recap detection by audio fingerprinting.
 
 Pure algorithm package (no Qt). ``analyse()`` takes a folder's episodes and
-returns per-file keep ranges; it is a vectorised, cached rewrite of
-``core/audio_analysis.py`` + ``core/audio_finder/`` with bit-identical
-output.
+returns per-file keep ranges. Fingerprinting and segment discovery are a
+vectorised, cached rewrite of ``core/audio_analysis.py`` +
+``core/audio_finder/`` with bit-identical output; ``edges`` then decides
+what of each file is skipped (``EdgeConfig``).
 """
 from core.detect.ranges.config import (
     DSPConfig,
+    EdgeConfig,
     HashConfig,
     MatchConfig,
     PeakConfig,
@@ -35,6 +37,7 @@ __all__ = [
     "MIN_GAP_SEC",
     "AnalysisCancelled",
     "DSPConfig",
+    "EdgeConfig",
     "FileEntry",
     "HashConfig",
     "MatchConfig",

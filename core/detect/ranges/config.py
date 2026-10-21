@@ -1,9 +1,11 @@
 """Parameters for the time-range pipeline.
 
-Every default is copied verbatim from the original
+Every DSP/peak/hash/match default is copied verbatim from the original
 ``core/audio_finder/config.py``; changing any of them changes detection
-output. ``RangesConfig.fingerprint_params()`` lists exactly the fields that
-change a file's fingerprints, and is what the fingerprint cache is keyed on.
+output. ``EdgeConfig`` is newer: it governs only how matched segments become
+skipped spans (core/detect/ranges/edges.py). ``RangesConfig.fingerprint_params()``
+lists exactly the fields that change a file's fingerprints, and is what the
+fingerprint cache is keyed on.
 """
 from __future__ import annotations
 
@@ -57,6 +59,40 @@ class MatchConfig:
 
 
 @dataclass(frozen=True)
+class EdgeConfig:
+    """How matched segments become the spans a run skips (core/detect/ranges/
+    edges.py). None of these change fingerprints or discovery.
+
+    Edge material is audio at an episode's start or end (studio logos, a
+    licence card, ads, a next-episode preview) that recurs across the folder
+    in pieces too short, or too differently placed, for discovery's
+    min_length_sec. Pieces of at least ``min_run_sec`` at one offset count;
+    a gap beside the intro or outro is skipped with it when at least
+    ``min_coverage`` of the gap recurs in ``min_other_files`` other episodes
+    (a folder with fewer skips no gap). Gaps over ``max_gap_sec`` are
+    content and never tested.
+
+    A matched repeat joined to neither edge is reused footage (a flashback,
+    which carries dialogue) unless ``min_coverage`` of it recurs on the same
+    side of the episode (before or after its body) in ``repeat_min_files``
+    other episodes, or in every other episode of a smaller folder: only then
+    is it skipped. A flashback recurs there in the episode or two that show
+    the same scene, if at all; packaging such as an end-of-episode sting, or
+    an intro after a cold open, recurs in a whole run of episodes.
+
+    ``enabled=False`` restores the original rule -- every matched segment is
+    skipped, nothing else is (pipeline.compute_keep_ranges).
+    """
+    enabled: bool = True
+    min_run_sec: float = 4.0
+    min_count: int = 10
+    min_other_files: int = 2
+    min_coverage: float = 0.5
+    max_gap_sec: float = 90.0
+    repeat_min_files: int = 5
+
+
+@dataclass(frozen=True)
 class RangesConfig:
     dsp: DSPConfig = field(default_factory=DSPConfig)
     peak: PeakConfig = field(default_factory=PeakConfig)
@@ -65,6 +101,7 @@ class RangesConfig:
     # Bridge short silence gaps that sit at the same position in most files
     # (the "merge repeating silences" setting in the UI).
     merge_repeating_silences: bool = False
+    edges: EdgeConfig = field(default_factory=EdgeConfig)
 
     def fingerprint_params(self) -> dict:
         """Every parameter that affects a file's fingerprint array.

@@ -1170,8 +1170,14 @@ def test_analyse_matches_the_original_end_to_end(synthetic_episodes, tmp_path):
     events = []
     got = pl.analyse(_entries(synthetic_episodes), _SYNTH_CFG, progress=events.append,
                      cache_dir=str(tmp_path / "cache"), workers=2)
+    # Intro at 0:00, outro to the end, nothing between: the edge refinement
+    # (core/detect/ranges/edges.py) has nothing to add, so the keep ranges
+    # are the original's. Its two summary lines follow discovery's log.
     assert list(got.items()) == list(expected.items())
-    assert [e.message for e in events if e.kind == "log"] == ref_log
+    log = [e.message for e in events if e.kind == "log"]
+    assert log[:len(ref_log)] == ref_log
+    assert [line.split(":")[0] for line in log[len(ref_log):]] == \
+        ["  Edge material", "  Repeats kept as content (too few files share them)"]
     assert [e.message for e in events if e.kind == "phase"] == \
         ["Fingerprinting", "Analyzing", "Computing time ranges"]
     file_events = [e for e in events if e.kind == "file"]

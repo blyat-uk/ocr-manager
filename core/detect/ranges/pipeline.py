@@ -1,7 +1,13 @@
 """Folder-level time-range detection: ingest, segment discovery, keep ranges.
 
-Same algorithm and bit-identical output as the original
-``core/audio_analysis.py`` + ``core/audio_finder/``, minus the waste:
+Fingerprints, discovered segments and compute_keep_ranges() are the
+original ``core/audio_analysis.py`` + ``core/audio_finder/`` algorithm with
+bit-identical output. analyse() then turns segments into keep ranges with
+compute_refined_keep_ranges() (core/detect/ranges/edges.py): edge material
+beside the intro and outro is skipped with them, and a repeat in the middle
+of an episode that only a flashback's few episodes share is kept. ``EdgeConfig.enabled=False``
+gives the original keep ranges back. The rewrite dropped the original's
+waste:
 
 * file identity is size + mtime + a hash of the first and last 4 MB instead
   of a full-file SHA256 (which was 11-40 % of a run, purely as a cache key);
@@ -31,6 +37,7 @@ from dataclasses import dataclass
 
 import numpy as np
 
+from core.detect.ranges import edges as _edges
 from core.detect.ranges import fingerprint
 from core.detect.ranges import matching as mt
 from core.detect.ranges.config import RangesConfig
@@ -102,7 +109,8 @@ class Block:
     which inverts each file's *merged* skip blocks into keep spans; a Block
     here is one SegmentMatch, one-to-one, so the UI can show exactly what
     was matched (and against how many other files, and how well) rather
-    than the collapsed result. See compute_blocks().
+    than the collapsed result. A gap skipped as edge material (see
+    core/detect/ranges/edges.py) is a Block too. See compute_blocks().
     """
     start_sec: float
     end_sec: float
@@ -364,18 +372,51 @@ def unmasked_hashes(
     return hashes[keep], times[keep]
 
 
+@dataclass(frozen=True)
+class PreparedFingerprints:
+    """Each file's (hashes, times) with the folder's stop-word hashes taken
+    out: what discovery matches on, and what core.detect.ranges.edges
+    looks for edge material in."""
+    stop: np.ndarray
+    hashes: list[np.ndarray]
+    times: list[np.ndarray]
+
+
+def prepare_fingerprints(fingerprints: Sequence[np.ndarray], cfg: RangesConfig) -> PreparedFingerprints:
+    """Stop words (hashes in more than ``stop_word_file_ratio`` of the files,
+    once there are at least _MIN_FILES_FOR_STOP_WORDS) removed from every
+    file's fingerprints, as the original's discovery did."""
+    arrays = [np.asarray(f, dtype=np.int64).reshape(-1, 2) for f in fingerprints]
+    if len(arrays) >= _MIN_FILES_FOR_STOP_WORDS:
+        stop = mt.stop_word_hashes(arrays, cfg.match.stop_word_file_ratio)
+    else:
+        stop = np.empty(0, dtype=np.int64)
+    file_h, file_t = [], []
+    for a in arrays:
+        h, t = a[:, 0], a[:, 1]
+        if stop.size:
+            keep = ~np.isin(h, stop)
+            h, t = h[keep], t[keep]
+        file_h.append(np.ascontiguousarray(h))
+        file_t.append(np.ascontiguousarray(t))
+    return PreparedFingerprints(stop, file_h, file_t)
+
+
 def discover_segments(
     fingerprints: Sequence[np.ndarray],
     durations: Sequence[float],
     cfg: RangesConfig,
     log: Callable[[str], None] | None = None,
     cancel: CancelFn | None = None,
+    *,
+    prepared: PreparedFingerprints | None = None,
 ) -> list[Segment]:
     """The original iterative pivot/propagate loop.
 
     Log lines are the original's text; file numbers in them are 1-based
     positions in ``fingerprints`` (what the original's database ids were on
-    a fresh database).
+    a fresh database). ``prepared`` is prepare_fingerprints(fingerprints,
+    cfg) when the caller already has it.
     """
     def _log(msg: str) -> None:
         if log is not None:
@@ -387,22 +428,10 @@ def discover_segments(
 
     dsp, hcfg, m = cfg.dsp, cfg.hash, cfg.match
     fps = dsp.frames_per_sec
-    arrays = [np.asarray(f, dtype=np.int64).reshape(-1, 2) for f in fingerprints]
-
-    if n >= _MIN_FILES_FOR_STOP_WORDS:
-        stop = mt.stop_word_hashes(arrays, m.stop_word_file_ratio)
-    else:
-        stop = np.empty(0, dtype=np.int64)
+    if prepared is None:
+        prepared = prepare_fingerprints(fingerprints, cfg)
+    stop, file_h, file_t = prepared.stop, prepared.hashes, prepared.times
     _log(f"  Stop-word hashes: {len(stop):,}")
-
-    file_h, file_t = [], []
-    for a in arrays:
-        h, t = a[:, 0], a[:, 1]
-        if stop.size:
-            keep = ~np.isin(h, stop)
-            h, t = h[keep], t[keep]
-        file_h.append(np.ascontiguousarray(h))
-        file_t.append(np.ascontiguousarray(t))
 
     masks = [np.zeros(int((d or 0) * fps) + 1, dtype=bool) for d in durations]
     min_frames = int(m.min_length_sec * fps)
@@ -571,20 +600,11 @@ def merge_silence_gaps(
     return result
 
 
-def compute_keep_ranges(
-    segments: Sequence[Segment],
-    names: Sequence[str],
-    durations: Sequence[float],
-    merge_repeating_silences: bool = False,
-) -> dict[str, list[tuple[str | None, str | None]]]:
-    """Invert every file's merged skip blocks into keep ranges (MM:SS).
-
-    Files with no match, or no gap of at least MIN_GAP_SEC, are absent from
-    the result. The dict's order is the original's: files in order of first
-    appearance, walking segments in discovery order and each segment's
-    matches by descending score (ties in file order -- what the original's
-    ``ORDER BY score DESC`` returned).
-    """
+def _matched_skip_blocks(segments: Sequence[Segment], n_names: int) -> dict[int, list[tuple[float, float]]]:
+    """Every file's matches merged into skip blocks, keyed in the original's
+    order: files in order of first appearance, walking segments in discovery
+    order and each segment's matches by descending score (ties in file
+    order -- what the original's ``ORDER BY score DESC`` returned)."""
     file_matches: dict[int, list[SegmentMatch]] = {}
     for seg in segments:
         for match in sorted(seg.matches, key=lambda mm: -mm.score):
@@ -592,7 +612,7 @@ def compute_keep_ranges(
 
     file_skip_blocks: dict[int, list[tuple[float, float]]] = {}
     for fid, matches in file_matches.items():
-        if not 0 <= fid < len(names):
+        if not 0 <= fid < n_names:
             continue
         matches.sort(key=lambda mm: mm.start_sec)
         merged: list[tuple[float, float]] = []
@@ -603,7 +623,18 @@ def compute_keep_ranges(
             else:
                 merged.append((s, e))
         file_skip_blocks[fid] = merged
+    return file_skip_blocks
 
+
+def keep_ranges_from_skips(
+    file_skip_blocks: dict[int, list[tuple[float, float]]],
+    names: Sequence[str],
+    durations: Sequence[float],
+    merge_repeating_silences: bool = False,
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """Invert each file's sorted skip blocks into keep ranges (MM:SS): every
+    gap of at least MIN_GAP_SEC, in the dict's own file order. Files left
+    with no keep range are absent."""
     if merge_repeating_silences and len(file_skip_blocks) >= 2:
         file_skip_blocks = merge_silence_gaps(file_skip_blocks)
 
@@ -623,6 +654,55 @@ def compute_keep_ranges(
         if keep_ranges:
             results[names[fid]] = keep_ranges
     return results
+
+
+def compute_keep_ranges(
+    segments: Sequence[Segment],
+    names: Sequence[str],
+    durations: Sequence[float],
+    merge_repeating_silences: bool = False,
+) -> dict[str, list[tuple[str | None, str | None]]]:
+    """The original rule: every match is skipped, every gap of at least
+    MIN_GAP_SEC between them is kept (MM:SS).
+
+    Files with no match, or no gap of at least MIN_GAP_SEC, are absent from
+    the result. The dict's order is the original's (_matched_skip_blocks).
+    analyse() no longer uses this directly -- see compute_refined_keep_ranges
+    -- but it is what that returns with ``EdgeConfig.enabled=False``.
+    """
+    return keep_ranges_from_skips(_matched_skip_blocks(segments, len(names)), names, durations,
+                                  merge_repeating_silences)
+
+
+def compute_refined_keep_ranges(
+    segments: Sequence[Segment],
+    prepared: PreparedFingerprints,
+    names: Sequence[str],
+    durations: Sequence[float],
+    cfg: RangesConfig,
+    log: Callable[[str], None] | None = None,
+    cancel: CancelFn | None = None,
+) -> tuple[dict[str, list[tuple[str | None, str | None]]], _edges.SkipPlan]:
+    """Keep ranges from core.detect.ranges.edges.plan_skips: the intro and
+    outro grown over the edge material beside them to the file's start and
+    end, and a repeat joined to neither skipped only when a run of other
+    episodes carries it too (not a flashback). Same format, same file order and same MIN_GAP_SEC and
+    merge_repeating_silences handling as compute_keep_ranges, which this
+    equals when ``cfg.edges.enabled`` is False."""
+    if not cfg.edges.enabled:
+        return (compute_keep_ranges(segments, names, durations, cfg.merge_repeating_silences),
+                _edges.SkipPlan({}, (), {}))
+    plan = _edges.plan_skips(segments, prepared.hashes, prepared.times, durations, cfg, min_gap=MIN_GAP_SEC,
+                             check=lambda: _check_cancel(cancel))
+    ordered = {fid: sorted(plan.skips[fid]) for fid in _matched_skip_blocks(segments, len(names))
+               if fid in plan.skips}
+    if log is not None:
+        log(f"  Edge material: {len(plan.fills)} gap(s) beside an intro or outro skipped with it, "
+            f"in {len({fill.file for fill in plan.fills})} file(s).")
+        kept = sum(len(runs) for runs in plan.kept_repeats.values())
+        log(f"  Repeats kept as content (too few files share them): {kept}, "
+            f"in {len(plan.kept_repeats)} file(s).")
+    return keep_ranges_from_skips(ordered, names, durations, cfg.merge_repeating_silences), plan
 
 
 # ---------------------------------------------------------------------------
@@ -655,6 +735,7 @@ def compute_blocks(
     segments: Sequence[Segment],
     names: Sequence[str],
     durations: Sequence[float],
+    fills: Sequence[_edges.EdgeFill] = (),
 ) -> dict[str, list[Block]]:
     """One Block per SegmentMatch that belongs to a file, keyed by filename.
 
@@ -667,6 +748,11 @@ def compute_blocks(
     one match per file); ``score`` is this file's own SegmentMatch.score.
     Files with no match are absent from the result, matching
     compute_keep_ranges()'s own convention.
+
+    ``fills`` (core.detect.ranges.edges.EdgeFill) are the gaps skipped as
+    edge material: one Block each, "intro" on the head side and "outro" on
+    the tail side, ``matched_files`` the files carrying some of it and
+    ``score`` the share of the gap that recurs.
     """
     blocks: dict[str, list[Block]] = {}
     for seg in segments:
@@ -678,6 +764,12 @@ def compute_blocks(
             kind = _block_kind(mm.start_sec, mm.end_sec, duration)
             blocks.setdefault(names[mm.file], []).append(
                 Block(mm.start_sec, mm.end_sec, kind, matched_files, mm.score)
+            )
+    for fill in fills:
+        if 0 <= fill.file < len(names):
+            kind = "intro" if fill.side == _edges.HEAD else "outro"
+            blocks.setdefault(names[fill.file], []).append(
+                Block(fill.start, fill.end, kind, fill.files, fill.coverage)
             )
     for file_blocks in blocks.values():
         file_blocks.sort(key=lambda b: b.start_sec)
@@ -697,9 +789,10 @@ def analyse_detailed(
     workers: int = DEFAULT_WORKERS,
     cancel: CancelFn | None = None,
 ) -> RangesAnalysis:
-    """Keep ranges, plus the evidence analyse() drops: each file's raw
-    matched blocks (kind/matched_files/score, see compute_blocks()) and
-    every analysed file's duration.
+    """Keep ranges (compute_refined_keep_ranges()), plus the evidence
+    analyse() drops: each file's raw matched blocks and edge material
+    (kind/matched_files/score, see compute_blocks()) and every analysed
+    file's duration.
 
     Same parameters, same cache behaviour, same exceptions as analyse():
     AnalysisCancelled when ``cancel()`` returns True, decode errors (no
@@ -717,16 +810,19 @@ def analyse_detailed(
     _check_cancel(cancel)
 
     emit(ProgressEvent("phase", "Analyzing"))
+    prepared = prepare_fingerprints(fingerprints, cfg)
     segments = discover_segments(
         fingerprints, durations, cfg,
-        log=lambda msg: emit(ProgressEvent("log", msg)), cancel=cancel,
+        log=lambda msg: emit(ProgressEvent("log", msg)), cancel=cancel, prepared=prepared,
     )
     _check_cancel(cancel)
 
     emit(ProgressEvent("phase", "Computing time ranges"))
     names = [f.name for f in files]
-    keep = compute_keep_ranges(segments, names, durations, cfg.merge_repeating_silences)
-    blocks = compute_blocks(segments, names, durations)
+    keep, plan = compute_refined_keep_ranges(segments, prepared, names, durations, cfg,
+                                             log=lambda msg: emit(ProgressEvent("log", msg)), cancel=cancel)
+    _check_cancel(cancel)
+    blocks = compute_blocks(segments, names, durations, plan.fills)
     durations_by_name = dict(zip(names, durations))
 
     return RangesAnalysis(keep=keep, blocks=blocks, durations=durations_by_name)
