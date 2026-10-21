@@ -18,19 +18,24 @@ from pathlib import Path
 
 import numpy as np
 import pytest
-from PyQt6.QtCore import Qt
-from PyQt6.QtGui import QColor
+from PyQt6.QtCore import QPoint, Qt
+from PyQt6.QtGui import QColor, QContextMenuEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication
+from PyQt6.QtWidgets import QApplication, QMenu
 
 from app.controller import ProjectController
+from app.theme import tokens
 from app.views.overview_strips import (
     ANOTHER_TEXT,
     ANOTHER_TIP,
+    COPY_BRIGHTNESS,
     NOTE_LOADING,
     NOTE_NO_CROP,
     NOTE_NO_SAMPLE,
     NOTE_UNREADABLE,
+    PASTE_BRIGHTNESS,
+    PASTE_BRIGHTNESS_TO,
+    PASTE_NOTHING,
     SampleBook,
     StripList,
     candidate_times,
@@ -550,3 +555,141 @@ def test_a_removed_file_leaves_both_sections_and_the_book(sections, controller, 
         assert NAMES[0] not in section.row_names() and section.view(NAMES[0]) is None
     assert crops.book.current(NAMES[0]) is None and crops.book.strips_held() == 0
 
+
+# --------------------------------------------------------------------------
+# Centred
+# --------------------------------------------------------------------------
+
+def painted_gaps(view) -> tuple[int, int]:
+    """How many columns of plain ground `view` paints left and right of
+    whatever it draws (its strip, or its note), judged across the middle
+    half of its height."""
+    image = view.grab().toImage()
+    ground = QColor(tokens.PANEL2).red()
+    rows = range(image.height() // 4, 3 * image.height() // 4)
+    columns = [x for x in range(image.width())
+               if any(abs(QColor(image.pixel(x, y)).red() - ground) > 8 for y in rows)]
+    assert columns, "nothing painted"
+    return columns[0], image.width() - 1 - columns[-1]
+
+
+def test_a_strip_narrower_than_its_row_is_centred(sections, controller, fake_runner):
+    deliver(controller, fake_runner, NAMES[0])
+    for section in sections:
+        view = section.view(NAMES[0])
+        assert view.image().width() < view.width() - 40           # room either side to centre it in
+        left, right = painted_gaps(view)
+        assert left > 10 and abs(left - right) <= 1
+
+
+def test_a_note_is_centred(sections):
+    crops, _ = sections
+    view = crops.view(NAMES[0])
+    assert view.note() == NOTE_LOADING
+    left, right = painted_gaps(view)
+    assert left > 10 and abs(left - right) <= 3
+
+
+# --------------------------------------------------------------------------
+# Copying and pasting a brightness
+# --------------------------------------------------------------------------
+
+def menu_actions(section, name: str):
+    """(copy, paste): the actions of `name`'s menu."""
+    menu = section.context_menu(name)
+    copy, paste = [action for action in menu.actions() if not action.isSeparator()]
+    return copy, paste
+
+
+def test_only_the_brightness_section_selects_rows_and_has_a_menu(sections):
+    crops, brightness = sections
+    assert brightness.is_selectable() and not crops.is_selectable()
+    assert crops.context_menu(NAMES[0]) is None
+
+
+def test_right_clicking_a_brightness_row_shows_its_menu(sections, monkeypatch):
+    _, brightness = sections
+    shown: list[list[str]] = []
+    monkeypatch.setattr(QMenu, "exec", lambda menu, *_args: shown.append([a.text() for a in menu.actions()]))
+    QApplication.clipboard().setText("")
+    row = brightness.row(NAMES[2])
+    QApplication.sendEvent(row, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5),
+                                                  row.mapToGlobal(QPoint(5, 5))))
+    assert shown == [[COPY_BRIGHTNESS.format(value=THRESHOLD), PASTE_NOTHING]]
+    assert brightness.selection() == [NAMES[2]]
+
+
+def test_copy_puts_the_brightness_the_row_shows_on_the_clipboard(sections, controller):
+    _, brightness = sections
+    controller.set_brightness(NAMES[3], 187)
+    give(controller, NAMES[4], value=None)                # none stored: shown at the detector's
+    controller.drain_events()
+    settle()
+    copy, _paste = menu_actions(brightness, NAMES[3])
+    assert copy.text() == COPY_BRIGHTNESS.format(value=187) == "Copy brightness (187)"
+    copy.trigger()
+    assert QApplication.clipboard().text() == "187"
+    copy, _paste = menu_actions(brightness, NAMES[4])
+    copy.trigger()
+    assert QApplication.clipboard().text() == str(THRESHOLD)
+
+
+def test_paste_sets_the_value_on_every_selected_file_and_reloads_their_images(sections, controller, fake_runner):
+    _, brightness = sections
+    for name in NAMES[:3]:
+        deliver(controller, fake_runner, name)
+    QApplication.clipboard().setText("100")
+    brightness.set_selection(NAMES[1:3])
+    _copy, paste = menu_actions(brightness, NAMES[1])
+    assert paste.isEnabled()
+    assert paste.text() == PASTE_BRIGHTNESS_TO.format(value=100, n=2) == "Paste brightness 100 to 2 files"
+    paste.trigger()
+    controller.drain_events()
+    settle()
+    for name in NAMES[1:3]:
+        assert controller.entry(name).brightness == Brightness(100, Source.MANUAL)
+        assert brightness.view(name).threshold() == 100
+        assert level(brightness.view(name).image(), 0.25) == DIM_LEVEL      # the dim block is kept now
+        assert brightness.row(name).caption() == "100 · set by you"
+    assert controller.entry(NAMES[0]).brightness == Brightness(THRESHOLD, Source.DETECTED)
+    assert level(brightness.view(NAMES[0]).image(), 0.25) == 0
+    assert brightness.selection() == NAMES[1:3]                            # kept, for another paste
+
+
+def test_paste_on_a_row_outside_the_selection_writes_that_file_only(sections, controller):
+    _, brightness = sections
+    QApplication.clipboard().setText("185")
+    brightness.set_selection([NAMES[1]])
+    _copy, paste = menu_actions(brightness, NAMES[4])
+    assert paste.text() == PASTE_BRIGHTNESS.format(value=185) == "Paste brightness 185"
+    paste.trigger()
+    assert controller.entry(NAMES[4]).brightness == Brightness(185, Source.MANUAL)
+    assert controller.entry(NAMES[1]).brightness == Brightness(THRESHOLD, Source.DETECTED)
+
+
+@pytest.mark.parametrize("text", ["", "bright", "99", "256", "12.5", "-200"])
+def test_paste_is_disabled_without_a_brightness_on_the_clipboard(sections, text):
+    _, brightness = sections
+    QApplication.clipboard().setText(text)
+    _copy, paste = menu_actions(brightness, NAMES[0])
+    assert paste.text() == PASTE_NOTHING == "Paste brightness"
+    assert not paste.isEnabled()
+
+
+def test_paste_takes_a_number_with_spaces_around_it(sections):
+    _, brightness = sections
+    QApplication.clipboard().setText(" 230\n")
+    _copy, paste = menu_actions(brightness, NAMES[0])
+    assert paste.isEnabled() and paste.text() == PASTE_BRIGHTNESS.format(value=230)
+
+
+def test_a_paste_skips_a_file_that_left_the_folder_while_the_menu_was_open(sections, controller):
+    _, brightness = sections
+    QApplication.clipboard().setText("185")
+    brightness.set_selection(NAMES[1:3])
+    _copy, paste = menu_actions(brightness, NAMES[1])
+    (Path(controller.project.path) / NAMES[1]).unlink()
+    controller._on_folder_settled()
+    settle()
+    paste.trigger()
+    assert controller.entry(NAMES[2]).brightness == Brightness(185, Source.MANUAL)

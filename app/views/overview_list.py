@@ -21,14 +21,21 @@ asks for the file (`file_clicked`), which the page turns into "open this file
 in the matching review tab". Content widgets are made transparent to the
 mouse so they cannot swallow that press.
 
+A section may let the user select rows (`set_selectable`), to act on many
+files at once: ctrl-click toggles a row, shift-click selects the run of rows
+from the last one clicked (ctrl-shift-click adds it), and a right-click on a
+row outside the selection selects that row alone -- the file manager's rules
+-- before the section's `context_menu` for it is shown. A plain click still
+opens the file, and Esc clears the selection before it reaches the page.
+
 Views import no `core` module (tests/ui/test_main_window.py): everything here
 reads the model through the controller.
 """
 from __future__ import annotations
 
 from PyQt6 import sip
-from PyQt6.QtCore import QEvent, Qt, pyqtSignal
-from PyQt6.QtWidgets import QApplication, QHBoxLayout, QScrollArea, QVBoxLayout, QWidget
+from PyQt6.QtCore import QEvent, QPoint, Qt, pyqtSignal
+from PyQt6.QtWidgets import QApplication, QHBoxLayout, QMenu, QScrollArea, QVBoxLayout, QWidget
 
 from app.theme import tokens
 from app.views.deferred import Deferred
@@ -46,9 +53,15 @@ class OverviewRow(QWidget):
     """One file: its name and a one-line caption on the left, the section's
     content in the middle, and an optional trailing widget (a button) on the
     right. Styled by the stylesheet (`#OverviewRow`, `#OverviewName`,
-    `#OverviewCaption`), dimmed when the file is skipped."""
+    `#OverviewCaption`), dimmed when the file is skipped, marked when
+    selected.
+
+    A left press says `clicked`, or `modified_click` (name, ctrl, shift) with
+    Ctrl or Shift held; a right-click says `context_requested`."""
 
     clicked = pyqtSignal(str)
+    modified_click = pyqtSignal(str, bool, bool)
+    context_requested = pyqtSignal(str, QPoint)
 
     def __init__(self, name: str, parent: QWidget | None = None):
         super().__init__(parent)
@@ -58,6 +71,7 @@ class OverviewRow(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_Hover, True)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setProperty("skipped", False)
+        self.setProperty("selected", False)
         self._layout = QHBoxLayout(self)
         self._layout.setContentsMargins(tokens.px(ROW_MARGIN_X), tokens.px(ROW_MARGIN_Y),
                                         tokens.px(ROW_MARGIN_X), tokens.px(ROW_MARGIN_Y))
@@ -117,10 +131,26 @@ class OverviewRow(QWidget):
             repolish(self.name_label)
             repolish(self.caption_label)
 
+    def set_selected(self, selected: bool) -> None:
+        if self.property("selected") != selected:
+            self.setProperty("selected", selected)
+            repolish(self)
+
+    def is_selected(self) -> bool:
+        return self.property("selected") is True
+
     def mousePressEvent(self, event) -> None:
         if event.button() == Qt.MouseButton.LeftButton:
-            self.clicked.emit(self.name)
+            ctrl = bool(event.modifiers() & Qt.KeyboardModifier.ControlModifier)
+            shift = bool(event.modifiers() & Qt.KeyboardModifier.ShiftModifier)
+            if ctrl or shift:
+                self.modified_click.emit(self.name, ctrl, shift)
+            else:
+                self.clicked.emit(self.name)
         super().mousePressEvent(event)
+
+    def contextMenuEvent(self, event) -> None:
+        self.context_requested.emit(self.name, event.globalPos())
 
 
 class OverviewList(QWidget):
@@ -133,9 +163,14 @@ class OverviewList(QWidget):
     It follows the controller itself: `files_changed` rebuilds the rows,
     `file_changed` updates one, `folder_changed` updates every row -- but only
     while active; while hidden it remembers what went stale and catches up
-    in `set_active(True)`."""
+    in `set_active(True)`.
+
+    Selecting rows is off until `set_selectable(True)`; the selection only
+    ever holds files that have a row, and `selection_changed` says when it
+    changed."""
 
     file_clicked = pyqtSignal(str)
+    selection_changed = pyqtSignal()
 
     def __init__(self, controller, parent: QWidget | None = None):
         super().__init__(parent)
@@ -144,6 +179,9 @@ class OverviewList(QWidget):
         self._active = False
         self._stale = True                     # the rows no longer match the file list
         self._dirty: set[str] = set()          # rows whose file changed while hidden
+        self._selectable = False
+        self._selection: set[str] = set()
+        self._anchor: str | None = None        # where a shift-click's run of rows starts
         self._shown_later = Deferred(self._report_shown, self)
         self.setObjectName("OverviewList")
         self.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
@@ -185,6 +223,12 @@ class OverviewList(QWidget):
         order, while active. Sections that fetch pixels do it here; asking
         again for something already asked for must be harmless."""
 
+    def context_menu(self, name: str) -> QMenu | None:
+        """The menu a right-click on `name`'s row shows, built fresh so its
+        texts are current (the selection is already settled), or None for no
+        menu. The base shows it and deletes it after."""
+        return None
+
     # --- state --------------------------------------------------------------
 
     def is_active(self) -> bool:
@@ -203,6 +247,38 @@ class OverviewList(QWidget):
                 self._update(name)
             self._dirty.clear()
         self._shown_later.schedule()
+
+    def set_selectable(self, selectable: bool) -> None:
+        """Let the user select rows (off by default). Turning it off clears
+        the selection."""
+        self._selectable = bool(selectable)
+        if not self._selectable:
+            self.clear_selection()
+            self._anchor = None
+
+    def is_selectable(self) -> bool:
+        return self._selectable
+
+    def selection(self) -> list[str]:
+        """The selected files, in row order."""
+        return [name for name in self._rows if name in self._selection]
+
+    def set_selection(self, names) -> None:
+        """Select exactly `names` (those that have a row)."""
+        wanted = {name for name in names if name in self._rows}
+        if wanted == self._selection:
+            return
+        for name in wanted ^ self._selection:
+            self._rows[name].set_selected(name in wanted)
+        self._selection = wanted
+        self.selection_changed.emit()
+
+    def clear_selection(self) -> bool:
+        """Select nothing; False when nothing was selected."""
+        if not self._selection:
+            return False
+        self.set_selection(())
+        return True
 
     def row_names(self) -> list[str]:
         """The files the rows show, in order."""
@@ -227,9 +303,16 @@ class OverviewList(QWidget):
             if row is None:
                 row = self.make_row(name)
                 row.clicked.connect(self.file_clicked)
+                row.modified_click.connect(self._on_modified_click)
+                row.context_requested.connect(self._on_row_context)
                 self._rows[name] = row
             self._column.insertWidget(index, row)
         self._rows = {name: self._rows[name] for name in names}
+        if self._anchor not in self._rows:
+            self._anchor = None
+        if not self._selection <= set(self._rows):
+            self._selection &= set(self._rows)
+            self.selection_changed.emit()
         for name in names:
             self._update(name)
         self._stale = False
@@ -251,6 +334,46 @@ class OverviewList(QWidget):
         bottom = self.scroll.verticalScrollBar().value() + (1 + PREFETCH) * viewport
         return [name for name, row in self._rows.items()
                 if row.y() < bottom and row.y() + row.height() > top]
+
+    # --- selecting ------------------------------------------------------------
+
+    def _on_modified_click(self, name: str, ctrl: bool, shift: bool) -> None:
+        """Ctrl toggles the row; Shift selects the run from the last row
+        clicked (or from this one, with none), Ctrl-Shift adds that run. In a
+        section that selects nothing, it is a plain click."""
+        if not self._selectable:
+            self.file_clicked.emit(name)
+            return
+        self.scroll.setFocus(Qt.FocusReason.MouseFocusReason)      # so Esc reaches keyPressEvent
+        if not shift:
+            self._anchor = name
+            self.set_selection(self._selection ^ {name})
+            return
+        if self._anchor not in self._rows:
+            self._anchor = name
+        names = list(self._rows)
+        first, last = sorted((names.index(self._anchor), names.index(name)))
+        run = set(names[first:last + 1])
+        self.set_selection(self._selection | run if ctrl else run)
+
+    def _on_row_context(self, name: str, position: QPoint) -> None:
+        if self._selectable:
+            self.scroll.setFocus(Qt.FocusReason.MouseFocusReason)
+            if name not in self._selection:
+                self._anchor = name
+                self.set_selection({name})
+        menu = self.context_menu(name)
+        if menu is None:
+            return
+        menu.exec(position)
+        menu.deleteLater()
+
+    def keyPressEvent(self, event) -> None:
+        """Esc clears the selection; with none, it goes on to the page."""
+        if event.key() == Qt.Key.Key_Escape and self.clear_selection():
+            event.accept()
+            return
+        super().keyPressEvent(event)
 
     # --- following the controller ------------------------------------------
 

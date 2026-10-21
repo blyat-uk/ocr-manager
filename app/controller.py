@@ -884,6 +884,16 @@ class ProjectController(QObject):
         self._after_bulk_edit(targets)
         return targets
 
+    def apply_brightness_to(self, names: list[str], value: int) -> list[str]:
+        """One MANUAL brightness for the files the user chose (see
+        core.jobs.apply.apply_brightness_to); the files written. KeyError,
+        writing nothing, for a file not in the folder."""
+        project, _ = self._require()
+        written = rules.apply_brightness_to(project, list(names), value)
+        if written:
+            self._after_bulk_edit(written)
+        return written
+
     def apply_crop_to_all(self, name: str, box: tuple[int, int, int, int]) -> list[str]:
         """One MANUAL crop box for every bulk target, cut to each file's
         frame (core.jobs.apply.apply_crop_to_all); the files written. Each

@@ -776,6 +776,31 @@ def apply_brightness_to_all(project: Project, source: str, value: int) -> list[s
     return targets
 
 
+def apply_brightness_to(project: Project, files: list[str], value: int) -> list[str]:
+    """One MANUAL brightness for the files the user chose (the Overview's
+    paste), skipped or not; the files written, in the order given.
+
+    Each gets the value and nothing else, as apply_brightness_to_all's other
+    targets do: a REVIEWED mark stays, none is added -- the user saw one
+    sample of each, not its other fields -- and recompute_all derives the
+    state. A file already holding `value` as MANUAL or IMPORTED is left as it
+    is: detection replaces neither, so writing it again would change nothing.
+    A detected or hinted value equal to `value` does become MANUAL -- pasting
+    it is choosing it. KeyError, before anything is written, for a file not
+    in the project."""
+    for name in files:
+        if name not in project.files:
+            raise KeyError(name)
+    written = []
+    for name in dict.fromkeys(files):
+        held = project.files[name].brightness
+        if held is not None and held.value == int(value) and held.source in (Source.MANUAL, Source.IMPORTED):
+            continue
+        project.files[name].brightness = Brightness(int(value), Source.MANUAL)
+        written.append(name)
+    return written
+
+
 def apply_crop_to_all(project: Project, source: str, box: tuple[int, int, int, int]) -> list[str]:
     """One MANUAL crop box for every bulk target; the targets, in name order.
 

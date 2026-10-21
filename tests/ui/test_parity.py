@@ -281,6 +281,15 @@ PARITY = {
         "tests/ui/test_main_window.py::test_the_real_overview_lists_every_file_in_every_section",
         "tests/ui/test_overview_page.py::test_switching_sections_moves_the_activation",
     ],
+    # One brightness copied from a row and pasted onto a ctrl/shift-click
+    # selection of files, their rows re-rendered at it.
+    "Overview: paste a brightness onto a selection of files": [
+        "tests/ui/test_overview_list.py::test_shift_click_selects_the_range_from_the_last_row_clicked",
+        "tests/ui/test_overview_list.py::test_right_clicking_inside_the_selection_keeps_it",
+        "tests/ui/test_overview_strips.py::test_copy_puts_the_brightness_the_row_shows_on_the_clipboard",
+        "tests/ui/test_overview_strips.py::test_paste_sets_the_value_on_every_selected_file_and_reloads_their_images",
+        "tests/test_bulk_apply.py::test_a_paste_writes_the_chosen_files_skipped_or_not_as_manual",
+    ],
 }
 
 MANUAL_CHECKS = {

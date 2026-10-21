@@ -665,6 +665,32 @@ def test_apply_brightness_to_all_writes_every_target_and_saves(make_controller, 
                                 for name in ("ep01.mkv", "ep02.mkv")), WAIT_MS)
 
 
+def test_apply_brightness_to_writes_only_the_files_named_and_saves(make_controller, fake_runner, tmp_project):
+    folder = edit_project(tmp_project)
+    controller = make_controller()
+    controller.open_folder(str(folder))
+    changed = Spy(controller.file_changed)
+
+    assert controller.apply_brightness_to(["ep02.mkv"], 185) == ["ep02.mkv"]
+
+    assert controller.entry("ep02.mkv").brightness == Brightness(185, Source.MANUAL)
+    assert controller.entry("ep01.mkv").brightness == Brightness(205, Source.DETECTED)
+    assert controller.entry("ep02.mkv").review == ReviewState.FLAGGED      # its crop is still flagged
+    assert "ep02.mkv" in changed.firsts and "ep01.mkv" not in changed.firsts
+    assert wait_for(lambda: saved(folder)["files"]["ep02.mkv"]["brightness"] == {"value": 185, "source": "manual"},
+                    WAIT_MS)
+
+
+def test_apply_brightness_to_files_already_holding_it_says_nothing(make_controller, fake_runner, tmp_project):
+    folder = edit_project(tmp_project)
+    controller = make_controller()
+    controller.open_folder(str(folder))
+    controller.set_brightness("ep01.mkv", 185)
+    changed = Spy(controller.file_changed)
+    assert controller.apply_brightness_to(["ep01.mkv"], 185) == []
+    assert changed.firsts == []
+
+
 def test_apply_crop_to_all_re_measures_and_drops_strips_per_file(
         make_controller, fake_runner, tmp_project, monkeypatch):
     crop_changes = []

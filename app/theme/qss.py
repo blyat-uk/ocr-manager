@@ -506,9 +506,15 @@ QWidget#OverviewRow {{
     background-color: transparent;
     border: none;
     border-bottom: 1px solid {tokens.LINE};
+    border-left: {tokens.px(3)}px solid transparent;
 }}
 QWidget#OverviewRow:hover {{
     background-color: {tokens.ROW_HOVER};
+}}
+/* After :hover, which it must win over: a selected row stays marked under the pointer. */
+QWidget#OverviewRow[selected="true"] {{
+    background-color: {tokens.ROW_SELECTED};
+    border-left-color: {tokens.ACC};
 }}
 /* The row's name-and-caption column is a plain QWidget, which the base
    `QWidget` rule above would paint in BG -- a dark block in a hovered row.

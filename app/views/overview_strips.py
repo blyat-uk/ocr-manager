@@ -52,6 +52,17 @@ What it costs
 Clicking a row is the base's (`OverviewList.file_clicked`); the "↻" button
 keeps its own press.
 
+Copying and pasting a brightness
+    The Brightness section selects rows (the base's ctrl/shift-click) and
+    gives each a menu: "Copy brightness" puts the threshold the row is masked
+    at on the clipboard as plain text, "Paste brightness" writes the number
+    on the clipboard to every selected file (to the row alone when it is not
+    selected) through `controller.apply_brightness_to` -- MANUAL, applied at
+    once like every edit in the review views. Their rows then re-render at
+    the new threshold from the strips they already hold. A number typed or
+    copied anywhere else pastes too, if the Brightness tab could set it
+    (MIN_T..MAX_T).
+
 Views import no `core` module (tests/ui/test_main_window.py): the crop's
 source is read as its stored text (`Source` is a str enum), not compared to
 `core.project.Source`.
@@ -59,6 +70,7 @@ source is read as its stored text (`Source` is a str enum), not compared to
 from __future__ import annotations
 
 import random
+import re
 from collections import OrderedDict
 
 import cv2
@@ -66,10 +78,10 @@ import numpy as np
 from PyQt6 import sip
 from PyQt6.QtCore import QObject, QRectF, QSize, Qt, pyqtSignal
 from PyQt6.QtGui import QColor, QFont, QFontMetrics, QImage, QPainter, QPainterPath
-from PyQt6.QtWidgets import QSizePolicy, QWidget
+from PyQt6.QtWidgets import QApplication, QMenu, QSizePolicy, QWidget
 
 from app.imaging import bgr_to_qimage
-from app.masking import DEFAULT_BRIGHTNESS, mask
+from app.masking import DEFAULT_BRIGHTNESS, MAX_T, MIN_T, mask
 from app.state_text import brightness_text, crop_text, field_blocking
 from app.theme import tokens
 from app.views.brightness_view import gallery_plan
@@ -99,6 +111,12 @@ SOURCE_WORDS = {"detected": "detected", "manual": "set by you", "imported": "imp
 # A file with no brightness stored: the row is still masked (at the detector's
 # value, else the default), and the caption says at what.
 BRIGHTNESS_UNSET = "not set · shown at {threshold}"
+
+# The Brightness row's menu.
+COPY_BRIGHTNESS = "Copy brightness ({value})"
+PASTE_BRIGHTNESS = "Paste brightness {value}"
+PASTE_BRIGHTNESS_TO = "Paste brightness {value} to {n} files"
+PASTE_NOTHING = "Paste brightness"            # disabled: no brightness on the clipboard
 
 # --- sizes -----------------------------------------------------------------
 
@@ -158,6 +176,16 @@ def candidate_times(entry, box) -> tuple[float, ...]:
     if not times and entry.sample_time is not None:
         times = [entry.sample_time]
     return tuple(dict.fromkeys(float(time) for time in times))
+
+
+def clipboard_brightness(text: str | None) -> int | None:
+    """The threshold `text` names -- a whole number the Brightness tab could
+    set (MIN_T..MAX_T), spaces around it allowed -- else None."""
+    text = (text or "").strip()
+    if not re.fullmatch(r"[0-9]{1,3}", text):
+        return None
+    value = int(text)
+    return value if MIN_T <= value <= MAX_T else None
 
 
 def _source_word(value) -> str:
@@ -220,8 +248,9 @@ def _note_font() -> QFont:
 
 
 class StripView(QWidget):
-    """A row's content: one strip, fitted to a fixed height and drawn flush
-    left on a dark ground, or a short dim note when there are no pixels.
+    """A row's content: one strip, fitted to a fixed height and drawn
+    centred on a dark ground, or a short dim note, centred too, when there
+    are no pixels.
 
     It holds the strip only while its row is in view (`release` drops it)
     and renders it lazily, on paint, for its own size; the rendered image is
@@ -331,14 +360,15 @@ class StripView(QWidget):
             painter.setClipPath(ground)
             ratio = image.devicePixelRatio() or 1.0
             width, height = image.width() / ratio, image.height() / ratio
-            painter.drawImage(QRectF(0.0, (bounds.height() - height) / 2, width, height), image)
+            painter.drawImage(QRectF((bounds.width() - width) / 2, (bounds.height() - height) / 2,
+                                     width, height), image)
         elif self._note:
             painter.setFont(_note_font())
             painter.setPen(QColor(tokens.DIM2))
             room = bounds.adjusted(NOTE_PAD_X, 0, -NOTE_PAD_X, 0)
             text = QFontMetrics(painter.font()).elidedText(self._note, Qt.TextElideMode.ElideRight,
                                                            max(0, int(room.width())))
-            painter.drawText(room, int(Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter), text)
+            painter.drawText(room, int(Qt.AlignmentFlag.AlignCenter), text)
         painter.end()
 
 
@@ -496,7 +526,8 @@ class StripList(OverviewList):
     """The Crops (`kind="crop"`) or the Brightness (`kind="brightness"`)
     section: one `OverviewRow` per file, its content a `StripView` and its
     trailing widget the "↻" button. Both sections of a page share one
-    `SampleBook` (see `strip_lists`)."""
+    `SampleBook` (see `strip_lists`). The Brightness section selects rows and
+    copies and pastes brightness values (`context_menu`)."""
 
     def __init__(self, controller, kind: str, book: SampleBook, parent: QWidget | None = None):
         if kind not in KINDS:
@@ -508,6 +539,7 @@ class StripList(OverviewList):
         self._in_view: dict[str, None] = {}          # the rows last reported shown, in order
         self._updating: str | None = None            # inside update_row for this file
         super().__init__(controller, parent)
+        self.set_selectable(kind == BRIGHTNESS)
         book.changed.connect(self._on_sample_changed)
         controller.strips_ready.connect(self._on_strips_ready)
 
@@ -590,6 +622,39 @@ class StripList(OverviewList):
                 if view is not None:
                     view.release()
             self._in_view = {}
+
+    def context_menu(self, name: str) -> QMenu | None:
+        """A Brightness row's menu: copy the threshold the row is masked at,
+        and paste the clipboard's onto the selection -- onto this row alone
+        when it is not part of the selection. The Crops section has none."""
+        project = self._controller.project
+        if self._kind != BRIGHTNESS or project is None or name not in project.files:
+            return None
+        value = threshold_of(self._controller.entry(name))
+        pasted = clipboard_brightness(QApplication.clipboard().text())
+        selection = self.selection()
+        targets = selection if name in selection else [name]
+        menu = QMenu(self)
+        copy = menu.addAction(COPY_BRIGHTNESS.format(value=value))
+        copy.triggered.connect(lambda _checked=False: QApplication.clipboard().setText(str(value)))
+        if pasted is None:
+            text = PASTE_NOTHING
+        elif len(targets) == 1:
+            text = PASTE_BRIGHTNESS.format(value=pasted)
+        else:
+            text = PASTE_BRIGHTNESS_TO.format(value=pasted, n=len(targets))
+        paste = menu.addAction(text)
+        paste.setEnabled(pasted is not None)
+        paste.triggered.connect(lambda _checked=False: self._paste(targets, pasted))
+        return menu
+
+    def _paste(self, names: list[str], value: int) -> None:
+        """`value` for `names`, less any file that left the folder while the
+        menu was open (the folder watcher runs meanwhile)."""
+        project = self._controller.project
+        present = [] if project is None else [name for name in names if name in project.files]
+        if present:
+            self._controller.apply_brightness_to(present, value)
 
     # --- pixels -----------------------------------------------------------------
 

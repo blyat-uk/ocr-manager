@@ -1,12 +1,16 @@
 """The rows every Overview section is made of (app/views/overview_list.py)."""
 from __future__ import annotations
 
+from pathlib import Path
+
 import pytest
-from PyQt6.QtCore import QPointF, Qt
+from PyQt6.QtCore import QPoint, QPointF, QRect, Qt
+from PyQt6.QtGui import QColor, QContextMenuEvent
 from PyQt6.QtTest import QTest
-from PyQt6.QtWidgets import QApplication, QLabel, QPushButton
+from PyQt6.QtWidgets import QApplication, QLabel, QPushButton, QWidget
 
 from app.controller import ProjectController
+from app.theme import qss, tokens
 from app.views.overview_list import OverviewList, OverviewRow
 
 NAMES = [f"ep{index:03d}.mkv" for index in range(1, 41)]
@@ -31,6 +35,7 @@ class Recording(OverviewList):
     def __init__(self, controller):
         self.updates: list[str] = []
         self.shown: list[list[str]] = []
+        self.menus: list[tuple[str, list[str]]] = []
         super().__init__(controller)
 
     def make_row(self, name: str) -> OverviewRow:
@@ -44,6 +49,10 @@ class Recording(OverviewList):
 
     def rows_shown(self, names: list[str]) -> None:
         self.shown.append(names)
+
+    def context_menu(self, name: str):
+        self.menus.append((name, self.selection()))
+        return None
 
 
 @pytest.fixture
@@ -129,3 +138,165 @@ def test_a_caption_keeps_its_text_and_tone(section):
     assert row.caption() == "2688×134 · detected"
     assert row.caption_label.property("tone") == "warn"
 
+
+# --------------------------------------------------------------------------
+# Selecting rows
+# --------------------------------------------------------------------------
+
+CTRL = Qt.KeyboardModifier.ControlModifier
+SHIFT = Qt.KeyboardModifier.ShiftModifier
+
+
+def press(section, index: int, modifiers=Qt.KeyboardModifier.NoModifier) -> None:
+    QTest.mouseClick(section.row(NAMES[index]).content, Qt.MouseButton.LeftButton, modifiers)
+
+
+def right_click(section, index: int) -> None:
+    row = section.row(NAMES[index])
+    QApplication.sendEvent(row, QContextMenuEvent(QContextMenuEvent.Reason.Mouse, QPoint(5, 5),
+                                                  row.mapToGlobal(QPoint(5, 5))))
+
+
+@pytest.fixture
+def selectable(section):
+    section.set_selectable(True)
+    section.set_active(True)
+    settle()
+    return section
+
+
+def selected_rows(section) -> list[str]:
+    return [name for name in section.row_names() if section.row(name).property("selected") is True]
+
+
+def test_a_section_selects_nothing_unless_it_is_selectable(section):
+    section.set_active(True)
+    settle()
+    clicked: list[str] = []
+    section.file_clicked.connect(clicked.append)
+    press(section, 2, CTRL)
+    right_click(section, 3)
+    assert section.selection() == [] and selected_rows(section) == []
+    assert clicked == [NAMES[2]]                     # a ctrl-click still opens the file
+
+
+def test_ctrl_click_toggles_a_row_without_opening_it(selectable):
+    clicked: list[str] = []
+    selectable.file_clicked.connect(clicked.append)
+    press(selectable, 5, CTRL)
+    press(selectable, 2, CTRL)
+    assert selectable.selection() == [NAMES[2], NAMES[5]]           # in row order
+    assert selected_rows(selectable) == [NAMES[2], NAMES[5]]
+    press(selectable, 5, CTRL)
+    assert selectable.selection() == [NAMES[2]]
+    assert clicked == []
+
+
+def test_shift_click_selects_the_range_from_the_last_row_clicked(selectable):
+    press(selectable, 2, CTRL)
+    press(selectable, 6, SHIFT)
+    assert selectable.selection() == NAMES[2:7]
+    press(selectable, 0, SHIFT)                      # the range still runs from row 2
+    assert selectable.selection() == NAMES[0:3]
+
+
+def test_ctrl_shift_click_adds_a_range_to_the_selection(selectable):
+    press(selectable, 1, CTRL)
+    press(selectable, 8, CTRL)
+    press(selectable, 10, CTRL | SHIFT)
+    assert selectable.selection() == [NAMES[1], NAMES[8], NAMES[9], NAMES[10]]
+
+
+def test_shift_click_with_nothing_clicked_before_selects_that_row(selectable):
+    press(selectable, 4, SHIFT)
+    assert selectable.selection() == [NAMES[4]]
+
+
+def test_a_plain_click_still_opens_the_file(selectable):
+    clicked: list[str] = []
+    selectable.file_clicked.connect(clicked.append)
+    press(selectable, 1, CTRL)
+    press(selectable, 3)
+    assert clicked == [NAMES[3]]
+
+
+def test_right_clicking_outside_the_selection_selects_that_row_alone(selectable):
+    press(selectable, 1, CTRL)
+    press(selectable, 2, CTRL)
+    right_click(selectable, 7)
+    assert selectable.selection() == [NAMES[7]]
+    assert selectable.menus == [(NAMES[7], [NAMES[7]])]
+    press(selectable, 9, SHIFT)                      # and the range runs from it
+    assert selectable.selection() == NAMES[7:10]
+
+
+def test_right_clicking_inside_the_selection_keeps_it(selectable):
+    press(selectable, 1, CTRL)
+    press(selectable, 2, CTRL)
+    right_click(selectable, 2)
+    assert selectable.selection() == [NAMES[1], NAMES[2]]
+    assert selectable.menus == [(NAMES[2], [NAMES[1], NAMES[2]])]
+
+
+class Catcher(QWidget):
+    """A parent that records the keys its child leaves unhandled."""
+
+    def __init__(self):
+        super().__init__()
+        self.keys: list[int] = []
+
+    def keyPressEvent(self, event) -> None:
+        self.keys.append(event.key())
+
+
+def test_esc_clears_the_selection_first_and_only_then_reaches_the_page(controller):
+    catcher = Catcher()
+    section = Recording(controller)
+    section.setParent(catcher)
+    catcher.resize(900, 400)
+    catcher.show()
+    section.resize(900, 400)
+    section.set_selectable(True)
+    section.set_active(True)
+    settle()
+    press(section, 1, CTRL)
+    QTest.keyClick(section.scroll, Qt.Key.Key_Escape)
+    assert section.selection() == [] and selected_rows(section) == []
+    assert catcher.keys == []
+    QTest.keyClick(section.scroll, Qt.Key.Key_Escape)
+    assert catcher.keys == [Qt.Key.Key_Escape]
+    catcher.close()
+    catcher.deleteLater()
+
+
+def test_the_selection_lets_go_of_files_that_left_the_folder(selectable, controller):
+    press(selectable, 1, CTRL)
+    press(selectable, 2, CTRL)
+    (Path(controller.project.path) / NAMES[1]).unlink()
+    controller._on_folder_settled()
+    settle()
+    assert selectable.selection() == [NAMES[2]]
+
+
+def test_selection_changes_are_announced(selectable):
+    heard: list[list[str]] = []
+    selectable.selection_changed.connect(lambda: heard.append(selectable.selection()))
+    press(selectable, 1, CTRL)
+    press(selectable, 1, CTRL)
+    assert heard == [[NAMES[1]], []]
+
+
+def test_a_selected_row_is_marked_on_screen(selectable, qapp):
+    qss.apply_theme(qapp)
+    settle()
+    row = selectable.row(NAMES[1])
+
+    def edge_and_ground() -> tuple[str, str]:
+        image = selectable.grab(QRect(row.mapTo(selectable, QPoint(0, 0)), row.size())).toImage()
+        middle = image.height() // 2
+        return QColor(image.pixel(1, middle)).name(), QColor(image.pixel(image.width() - 2, middle)).name()
+
+    assert edge_and_ground() == (tokens.BG, tokens.BG)
+    press(selectable, 1, CTRL)
+    settle()
+    assert edge_and_ground() == (tokens.ACC, tokens.ROW_SELECTED)
