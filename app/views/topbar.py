@@ -1,5 +1,5 @@
 """The top bar (`.topbar`, ui-spec §3.1): project name and path, the state
-chips, and Folder settings / Logs / Start.
+chips, and Overview / Folder settings / Logs / Start.
 
 - Chips follow `controller.counts()`, which agrees with the row badges
   (ruling B10). The "detecting" dot is blue while any detection job runs and
@@ -12,11 +12,16 @@ chips, and Folder settings / Logs / Start.
   (`show_start_error`).
 - The "Review · Run" switch shows while a run exists, until another folder
   opens (ruling B12); the window switches the centre and right area.
-- During a run (plan 3B Task 5, B12/B13) the chips, Folder settings and
-  Start give way to the run status in place of the path (`run_status_text`,
-  refreshed every second) and "⏸ pause" / "▶ resume" and "■ stop"; both are
-  disabled once a stop was asked for. "⤓ Logs" stays: the logs are
-  read-only and reachable at any time.
+- "▦ Overview" (before Folder settings) asks the window for the Overview
+  page, every file's crop, brightness and time ranges at a glance
+  (app/views/overview.py); clicking it again closes it, and it looks
+  toggled while the page shows (`set_overview_on`). Folders only: it is
+  hidden for an episode, and during a run like Folder settings and Start.
+- During a run (plan 3B Task 5, B12/B13) the chips, Overview, Folder
+  settings and Start give way to the run status in place of the path
+  (`run_status_text`, refreshed every second) and "⏸ pause" / "▶ resume"
+  and "■ stop"; both are disabled once a stop was asked for. "⤓ Logs"
+  stays: the logs are read-only and reachable at any time.
 
 In episode mode (`controller.is_episode`, docs spec 2026-09-28) the bar is
 the one file's: its name and "· folder", "⚙ Settings" and "▶ Start OCR"
@@ -46,6 +51,8 @@ APP_NAME = "OCR Manager"
 PAUSE_TEXT, RESUME_TEXT, STOP_TEXT = "⏸ pause", "▶ resume", "■ stop"
 STATUS_REFRESH_MS = 1000
 FOLDER_SETTINGS_TEXT, EPISODE_SETTINGS_TEXT = "⚙ Folder settings", "⚙ Settings"
+OVERVIEW_TEXT = "▦ Overview"
+OVERVIEW_TOOLTIP = "Every file's crop, brightness and time ranges on one page"
 EPISODE_START_TEXT = "▶ Start OCR"
 FOLDER_MODES, EPISODE_MODES = ["Review", "Run"], ["Review", "Working"]
 OPEN_TOOLTIP = "Open an episode (Ctrl+O) or a folder (Ctrl+Shift+O)"
@@ -89,6 +96,7 @@ class _ProjectBlock(QWidget):
 
 
 class TopBar(QWidget):
+    overview_requested = pyqtSignal()
     folder_settings_requested = pyqtSignal()
     logs_requested = pyqtSignal()
     start_requested = pyqtSignal()
@@ -128,6 +136,9 @@ class TopBar(QWidget):
         layout.addWidget(self.run_switch)
         layout.addStretch(1)
 
+        self.overview_button = Button(OVERVIEW_TEXT, "ghost")
+        self.overview_button.setToolTip(OVERVIEW_TOOLTIP)
+        self.overview_button.clicked.connect(self.overview_requested)
         self.settings_button = Button(FOLDER_SETTINGS_TEXT, "ghost")
         self.settings_button.clicked.connect(self.folder_settings_requested)
         self.logs_button = Button("⤓ Logs", "ghost")
@@ -142,11 +153,12 @@ class TopBar(QWidget):
         self.pause_button.clicked.connect(self._toggle_run_pause)
         self.stop_button = Button(STOP_TEXT, "ghost")
         self.stop_button.clicked.connect(lambda _checked=False: self._controller.stop_run())
+        layout.addWidget(self.overview_button)
         layout.addWidget(self.settings_button)
         layout.addWidget(self.logs_button)
         layout.addWidget(self.start_error_label)
-        for button in (self.settings_button, self.logs_button, self.start_button, self.pause_button,
-                       self.stop_button):
+        for button in (self.overview_button, self.settings_button, self.logs_button, self.start_button,
+                       self.pause_button, self.stop_button):
             button.setFocusPolicy(Qt.FocusPolicy.TabFocus)
         for button in (self.start_button, self.pause_button, self.stop_button):
             layout.addWidget(button)
@@ -166,6 +178,11 @@ class TopBar(QWidget):
     def set_mode(self, mode: int) -> None:
         """Show `mode` (0 Review, 1 Run) on the switch without emitting."""
         self.run_switch.set_current(mode)
+
+    def set_overview_on(self, on: bool) -> None:
+        """The Overview button's toggled look while the page shows."""
+        if self.overview_button.property("toggled") != bool(on):
+            self.overview_button.set_toggled(on)
 
     def show_start_error(self, text: str) -> None:
         self.start_error_label.set_full_text(text)
@@ -195,6 +212,7 @@ class TopBar(QWidget):
         for widget in (self.settings_button, self.start_button):
             widget.setVisible(is_open and not run_active)
         self._chips.setVisible(is_open and not run_active and episode is None)
+        self.overview_button.setVisible(is_open and not run_active and episode is None)
         self.settings_button.setText(FOLDER_SETTINGS_TEXT if episode is None else EPISODE_SETTINGS_TEXT)
         modes = FOLDER_MODES if episode is None else EPISODE_MODES
         if self.run_switch.labels() != modes:

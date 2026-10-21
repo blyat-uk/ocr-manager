@@ -57,6 +57,20 @@ existing output (`zh/<stem>.zh.ass` by default) asks first, like the
 folder's overwrite question; nothing is deleted either way. Ctrl+O opens
 an episode, Ctrl+Shift+O a folder; Space and T act on the episode's file. A
 folder looks and behaves exactly as before.
+
+The Overview (app/views/overview.py, a folder's only) is every file's crop,
+brightness and time ranges on one page: the top bar's "▦ Overview" opens it
+in place of the review area, and hides the queue too -- the page lists every
+file itself and wants the width. It is built on first open (a folder of 540
+files does not pay for it at startup) and appended to the Review · Run stack
+after the episode pages, so the switch's indices stay the stack's. Clicking
+a file there selects it in the queue, switches to the matching Stage tab and
+closes the page; ✕, Esc and the top-bar button close it too. Every other way
+off the review page (Start, the Review · Run switch, Folder settings,
+opening or closing a folder) leaves it the same way, through `_show_page` or
+`set_mode`: its sections stop, the queue comes back, the button untoggles.
+While it shows, Space and T are off -- they would act on a queue selection
+the user cannot see.
 """
 from __future__ import annotations
 
@@ -106,7 +120,9 @@ from app.views.open_folder import (
     record_recent,
     remember_path,
 )
-from app.views.queue import QueueView
+from app.views.overview import OverviewPage
+from app.views.overview import overview_lists as real_overview_lists
+from app.views.queue import FILTER_ALL, QueueView
 from app.views.run_view import RunView
 from app.views.stage import Stage, StageTab, placeholder_tabs
 from app.views.topbar import APP_NAME, TopBar
@@ -189,13 +205,18 @@ def _open_error_text(path: str, exc: Exception) -> str:
 
 class MainWindow(QMainWindow):
     def __init__(self, controller: ProjectController | None = None,
-                 tabs_factory: Callable[[ProjectController], list[StageTab]] = placeholder_tabs):
+                 tabs_factory: Callable[[ProjectController], list[StageTab]] = placeholder_tabs,
+                 overview_lists: Callable[[ProjectController], list[QWidget]] | None = None):
         super().__init__()
         self.controller = controller if controller is not None else ProjectController(parent=self)
         self._closing = False               # the close was confirmed: never ask its questions twice
         self.setWindowTitle(APP_NAME)
         self.setAcceptDrops(True)
         self._episode_mode = False
+        # The Overview's sections (None: the real ones); its page is built on first open.
+        self._overview_lists = overview_lists if overview_lists is not None else real_overview_lists
+        self.overview_page: OverviewPage | None = None
+        self._overview_shown = False
         self._picker = FolderPicker(self)
         self._picker.chosen.connect(self.open_path)
         self._episode_picker = EpisodePicker(self)
@@ -294,6 +315,7 @@ class MainWindow(QMainWindow):
         self.queue.logs_requested.connect(self.open_logs)
         self.inspector.tab_requested.connect(self._on_tab_requested)
         self.topbar.open_requested.connect(self._choose_another)
+        self.topbar.overview_requested.connect(self.toggle_overview)
         self.topbar.folder_settings_requested.connect(self.open_folder_settings)
         self.folder_settings.closed.connect(lambda: self.queue.setFocus(Qt.FocusReason.OtherFocusReason))
         self.topbar.logs_requested.connect(lambda: self.open_logs(None))
@@ -456,9 +478,10 @@ class MainWindow(QMainWindow):
         widget consumes keys, Space not while the file is PENDING or a value
         it needs is missing, and T not while that file's proof is already
         running or its metadata has not been read (ruling C4: T and the
-        inspector's "T run" button are one command)."""
+        inspector's "T run" button are one command). Neither while the
+        Overview shows: the queue and its selection are hidden behind it."""
         name = self._current_file()
-        has_file = name is not None and name in self.controller.names()
+        has_file = name is not None and name in self.controller.names() and not self._overview_shown
         focused = QApplication.focusWidget()
         editing = consumes_keys(focused) or self.folder_settings.contains_focus(focused)
         entry = self.controller.entry(name) if has_file else None
@@ -480,6 +503,82 @@ class MainWindow(QMainWindow):
         index = self.stage.index_of(title)
         if index is not None:
             self.stage.set_current(index)
+
+    # --- the Overview -----------------------------------------------------------------------
+
+    def overview_open(self) -> bool:
+        return self._overview_shown
+
+    def _overview(self) -> OverviewPage:
+        """The page, built the first time it is asked for and kept."""
+        if self.overview_page is None:
+            page = OverviewPage(self.controller, self._overview_lists)
+            page.file_requested.connect(self.open_in_tab)
+            page.close_requested.connect(self.close_overview)
+            self.modes.addWidget(page)          # appended: set_mode's indices are the stack's
+            self.overview_page = page
+        return self.overview_page
+
+    def toggle_overview(self) -> None:
+        """The top bar's "▦ Overview": opens the page, or closes it when open."""
+        if self._overview_shown:
+            self.close_overview()
+        else:
+            self.open_overview()
+
+    def open_overview(self) -> None:
+        """Every file of the folder at a glance, in place of the review area
+        and the queue. A folder's only, and never during a run (the top bar
+        hides its button then); the Folder settings sheet, which would cover
+        it, closes."""
+        if (self.controller.project is None or self._episode_mode or self._run_in_progress()
+                or self._overview_shown):
+            return
+        page = self._overview()
+        self.folder_settings.close_sheet()
+        self.queue.hide()
+        self._show_page(page)
+        self._overview_shown = True
+        page.set_active(True)
+        page.take_focus()
+        self.topbar.set_overview_on(True)
+        self._sync_actions()
+
+    def close_overview(self) -> None:
+        """Back to the review area (`_show_page` does the leaving)."""
+        if not self._overview_shown:
+            return
+        self._show_page(self.review_area)
+        self.queue.setFocus(Qt.FocusReason.OtherFocusReason)
+
+    def _leave_overview(self) -> None:
+        """The Overview's half of switching to any other page, called before
+        the switch: its sections stop working, the queue comes back and the
+        top-bar button untoggles."""
+        if not self._overview_shown:
+            return
+        self._overview_shown = False
+        self.overview_page.set_active(False)
+        self.queue.setVisible(not self._episode_mode)
+        self.topbar.set_overview_on(False)
+        self._sync_actions()
+
+    def open_in_tab(self, name: str, title: str) -> None:
+        """A file clicked in the Overview, in the review tab `title`.
+
+        The file is selected first -- through the queue, so the stage, the
+        inspector and the view cache follow as for any selection -- and the
+        tab switched after: the Brightness tab boosts the gallery lines of
+        the file it holds when it is activated. A queue filter that hides
+        the file goes back to All, or the queue would show no row selected."""
+        if name in self.queue.names():
+            if name not in self.queue.visible_names():
+                self.queue.set_filter(FILTER_ALL)
+            self.queue.select(name)
+        index = self.stage.index_of(title)
+        if index is not None:
+            self.stage.set_current(index)
+        self.close_overview()
 
     # --- later tasks ----------------------------------------------------------------------
 
@@ -504,8 +603,10 @@ class MainWindow(QMainWindow):
     def set_mode(self, mode: int) -> None:
         """MODE_REVIEW (stage + inspector) or MODE_RUN (the Run view; for an
         episode, Working while its run is on and Done after it). The Folder
-        settings sheet belongs to Review, so Run closes it."""
+        settings sheet belongs to Review, so Run closes it. Either leaves
+        the Overview."""
         if not self._episode_mode:
+            self._leave_overview()
             if mode == MODE_RUN:
                 self.folder_settings.close_sheet()
             self.modes.setCurrentIndex(mode)
@@ -530,6 +631,8 @@ class MainWindow(QMainWindow):
         return pages.get(self.modes.currentWidget())
 
     def _show_page(self, page: QWidget) -> None:
+        if page is not self.overview_page:
+            self._leave_overview()
         if page in self._run_pages():
             self.folder_settings.close_sheet()
         self.modes.setCurrentWidget(page)
@@ -551,7 +654,11 @@ class MainWindow(QMainWindow):
 
     def _on_run_changed(self) -> None:
         """An episode run that ended while Working was on screen moves on to
-        Done; anywhere else the switch gets there."""
+        Done; anywhere else the switch gets there. A run that starts closes
+        the Overview, whose button the top bar hides during a run (Start
+        switches to the Run view anyway; this holds however a run began)."""
+        if self._overview_shown and self._run_in_progress():
+            self.close_overview()
         if not self._episode_mode or self.modes.currentWidget() is not self.working_view:
             return
         snapshot = self.controller.run_snapshot()

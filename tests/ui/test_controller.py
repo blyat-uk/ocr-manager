@@ -2071,6 +2071,36 @@ def test_a_strip_that_could_not_be_grabbed_is_tried_again_for_a_new_crop_box(
     assert [s.job.crop_box for s in fake_runner.of_kind("strips", "ep01.mkv")] == [BOX, OTHER_BOX]
 
 
+@pytest.mark.parametrize("event_type", ["finished", "failed"])
+def test_a_strip_that_could_not_be_grabbed_still_says_strips_ready(
+        make_controller, fake_runner, tmp_project, event_type):
+    """A view waiting on that strip learns it is unavailable now, not at the
+    next strip some other job happens to bring."""
+    controller, _ = _frames_controller(make_controller, tmp_project)
+    ready = Spy(controller.strips_ready)
+
+    controller.request_strips("ep01.mkv", BOX, [10.0])
+    fake_runner.finish(fake_runner.last("strips", "ep01.mkv"), StripsResult("ep01.mkv", BOX, {}),
+                       event_type=event_type, message="decode error")
+    controller.drain_events()
+
+    assert controller.strip_unavailable("ep01.mkv", BOX, 10.0)
+    assert ready.calls == [("ep01.mkv",)]
+
+
+def test_a_cancelled_strips_job_says_nothing(make_controller, fake_runner, tmp_project):
+    """Nothing was learned: the times are asked for again on the next request."""
+    controller, _ = _frames_controller(make_controller, tmp_project)
+    ready = Spy(controller.strips_ready)
+
+    controller.request_strips("ep01.mkv", BOX, [10.0])
+    fake_runner.finish(fake_runner.last("strips", "ep01.mkv"), None, event_type="cancelled")
+    controller.drain_events()
+
+    assert not controller.strip_unavailable("ep01.mkv", BOX, 10.0)
+    assert ready.calls == []
+
+
 def test_a_file_that_comes_back_is_tried_again(make_controller, fake_runner, tmp_project):
     """clear_file drops the markers with the frames: a re-added file is not
     stuck with the verdicts of the one that vanished."""

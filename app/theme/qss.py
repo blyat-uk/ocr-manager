@@ -479,6 +479,62 @@ QWidget#ActivityStrip QLabel#ActivityRecent {{
     color: {tokens.DIM2};
 }}
 
+/* -- Overview (app/views/overview.py, app/views/overview_list.py) ------ */
+QWidget#OverviewPage, QStackedWidget#OverviewStack {{
+    background-color: {tokens.BG};
+}}
+QWidget#OverviewHead {{
+    background-color: {tokens.PANEL};
+    border-bottom: 1px solid {tokens.LINE};
+}}
+QLabel#OverviewTitle {{
+    color: {tokens.TXT};
+    font-size: {_font_px(tokens.FONT_SIZE_MD)}px;
+    font-weight: {tokens.FONT_WEIGHT_PROJ};
+}}
+QLabel#OverviewCount {{
+    color: {tokens.DIM2};
+    font-size: {_font_px(tokens.FONT_SIZE_BTN_SM)}px;
+}}
+QWidget#OverviewList, QWidget#OverviewBody,
+QScrollArea#OverviewScroll,
+QScrollArea#OverviewScroll > QWidget#qt_scrollarea_viewport {{
+    background-color: {tokens.BG};
+    border: none;
+}}
+QWidget#OverviewRow {{
+    background-color: transparent;
+    border: none;
+    border-bottom: 1px solid {tokens.LINE};
+}}
+QWidget#OverviewRow:hover {{
+    background-color: {tokens.ROW_HOVER};
+}}
+/* The row's name-and-caption column is a plain QWidget, which the base
+   `QWidget` rule above would paint in BG -- a dark block in a hovered row.
+   `.QWidget` is that exact class only, so no section's own widget is touched. */
+QWidget#OverviewRow > .QWidget {{
+    background: transparent;
+}}
+QLabel#OverviewName {{
+    font-size: {_font_px(tokens.FONT_SIZE_BODY)}px;
+    font-weight: {tokens.FONT_WEIGHT_FNAME};
+    color: {tokens.TXT};
+}}
+QWidget#OverviewRow[skipped="true"] QLabel#OverviewName {{
+    color: {tokens.DIM2};
+}}
+QLabel#OverviewCaption {{
+    font-size: {_font_px(tokens.FONT_SIZE_SM)}px;
+    color: {tokens.DIM2};
+}}
+QLabel#OverviewCaption[tone="warn"] {{
+    color: {tokens.WARN};
+}}
+QLabel#OverviewCaption[tone="bad"] {{
+    color: {tokens.BAD};
+}}
+
 /* -- Placeholder tab pages --------------------------------------------- */
 QWidget#PlaceholderPage {{
     background-color: {tokens.BG};

@@ -270,6 +270,17 @@ PARITY = {
         "tests/test_episode_cache.py::test_the_seed_is_the_newest_siblings_crop_as_fractions",
         "tests/test_episode_cache.py::test_the_last_speed_is_video_seconds_per_wall_second",
     ],
+    # Not a §11 row: the Overview (every file's crop, brightness and time
+    # ranges on one page) is newer than the rewrite. What would go missing
+    # quietly is not the page but its manners: a file clicked there opening
+    # in its tab, and every way off the review page closing it the whole way.
+    "Overview: a folder's crops, brightnesses and time ranges on one page": [
+        "tests/ui/test_main_window.py::test_the_overview_button_opens_and_closes_it_in_place_of_the_queue_and_review",
+        "tests/ui/test_main_window.py::test_a_file_clicked_in_the_overview_opens_in_that_sections_tab",
+        "tests/ui/test_main_window.py::test_every_way_off_the_review_page_leaves_the_overview",
+        "tests/ui/test_main_window.py::test_the_real_overview_lists_every_file_in_every_section",
+        "tests/ui/test_overview_page.py::test_switching_sections_moves_the_activation",
+    ],
 }
 
 MANUAL_CHECKS = {

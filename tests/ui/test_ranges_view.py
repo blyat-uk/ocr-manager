@@ -16,7 +16,7 @@ from pathlib import Path
 
 import pytest
 from PyQt6.QtCore import QEvent, QPointF, Qt
-from PyQt6.QtGui import QMouseEvent
+from PyQt6.QtGui import QColor, QMouseEvent
 from PyQt6.QtWidgets import QApplication
 
 from app.controller import ProjectController
@@ -32,6 +32,7 @@ from app.views.ranges_view import (
     PAGE_MARGIN,
     TIMELINE_HEIGHT,
     TIMELINE_MAX_HEIGHT,
+    TRACK_HEIGHT,
     UNREADABLE_TEXT,
     KeepRow,
     RangesTab,
@@ -942,6 +943,82 @@ def test_a_compact_double_click_asks_for_nothing(compact):
     double_click(compact, QPointF(compact.x_for(640.0), 26.0))
     assert not hasattr(compact, "pin_requested")
     assert all(seek == pytest.approx(640.0, abs=3.0) for seek in seeks)
+
+
+@pytest.fixture
+def laneless(controller):
+    """Compact without its speech lane, as the Overview's Time ranges rows
+    mount it (app/views/overview_ranges.py)."""
+    give_values(controller, crop=True)
+    made = Timeline(controller, mode="compact", lane=False)
+    made.resize(800, 68)
+    made.show()
+    made.set_file(NAME)
+    settle()
+    yield made
+    made.close()
+    made.deleteLater()
+
+
+def test_a_laneless_compact_timeline_is_the_track_alone(laneless, compact):
+    """No lane: the track's own height, and everything the track draws is
+    the compact timeline's -- spans, kinds, marks, the waveform."""
+    assert laneless.height() == laneless.maximumHeight() == TRACK_HEIGHT == tokens.px(52)
+    assert compact.height() == TIMELINE_HEIGHT                  # the default keeps its lane
+    assert laneless.spans() == compact.spans()
+    assert [span.kind for span in laneless.spans()] == ["intro", "", "outro"]
+    assert laneless.grips() == []
+    assert laneless.sample_marks() == compact.sample_marks() == [120.0, 600.0, 1200.0]
+    laneless.set_marks([])
+    assert laneless.sample_marks() == []
+    assert laneless.envelope() == compact.envelope() != []
+
+
+def test_a_laneless_timeline_shows_no_speech_warnings(laneless, compact):
+    assert compact.warn_spans() == [WARN_SPEECH]
+    assert laneless.warnings() == []
+    assert laneless.warn_spans() == []
+
+
+def test_a_laneless_timeline_never_runs_the_speech_in_skip_check(controller, monkeypatch):
+    original = ranges_view.speech_in_skips
+    calls: list[tuple] = []
+
+    def counted(*args):
+        calls.append(args)
+        return original(*args)
+
+    monkeypatch.setattr(ranges_view, "speech_in_skips", counted)
+    give_values(controller)
+    laneless = Timeline(controller, mode="compact", lane=False)
+    laneless.resize(800, TRACK_HEIGHT)
+    laneless.set_file(NAME)
+    laneless.refresh()
+    laneless.warnings()
+    laneless.grab()
+    assert calls == []
+    with_lane = Timeline(controller, mode="compact")             # the same file, lane and all ...
+    with_lane.resize(800, TIMELINE_HEIGHT)
+    with_lane.set_file(NAME)
+    with_lane.grab()
+    assert len(calls) == 1                                       # ... is checked
+    laneless.deleteLater()
+    with_lane.deleteLater()
+
+
+def test_a_laneless_track_fills_the_widget_to_its_bottom_edge(laneless):
+    """No lane band under it: just above the bottom edge is still the keep
+    span's fill, as it is just under the top edge."""
+    image = laneless.grab().toImage()
+    x = int(laneless.x_for(800.0))                       # inside the keep, clear of its labels
+    top, bottom = image.pixelColor(x, 3), image.pixelColor(x, image.height() - 3)
+    assert bottom == top
+    assert bottom != QColor(tokens.PANEL)                # the keep's tint, not a bare lane
+
+
+def test_the_editable_timeline_always_has_its_lane(controller):
+    with pytest.raises(ValueError):
+        Timeline(controller, mode="edit", lane=False)
 
 
 def test_the_edit_timeline_ignores_clicks_away_from_a_grip(tab):

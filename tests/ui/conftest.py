@@ -45,7 +45,34 @@ def qapp() -> QApplication:
 
 
 @pytest.fixture(autouse=True)
-def _delete_leaked_top_level_widgets():
+def _restore_the_app_theme():
+    """Put the app's stylesheet, font and palette back as they were before
+    the test, when the test changed them (qss.apply_theme sets all three).
+
+    A test that needs the theme installs it itself; one left installed
+    follows every later test in the same process, and the real theme gives
+    MainWindow a minimum width of ~1313 px -- so whether
+    test_folder_settings.py's resize test passed depended on whether a theme
+    test happened to run before it on the same xdist worker.
+
+    _delete_leaked_top_level_widgets asks for it, so it is torn down after
+    that one: the leaked widgets are gone before the restore repolishes the app."""
+    app = QApplication.instance()
+    if app is None:
+        yield
+        return
+    sheet, font, palette = app.styleSheet(), app.font(), app.palette()
+    yield
+    if app.styleSheet() != sheet:
+        app.setStyleSheet(sheet)
+    if app.font() != font:
+        app.setFont(font)
+    if app.palette() != palette:
+        app.setPalette(palette)
+
+
+@pytest.fixture(autouse=True)
+def _delete_leaked_top_level_widgets(_restore_the_app_theme):
     """Delete the top-level widgets a test leaves behind.
 
     Nothing else ever destroys them in a session-wide QApplication, and every

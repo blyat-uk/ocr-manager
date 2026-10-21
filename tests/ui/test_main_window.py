@@ -21,14 +21,14 @@ from contextlib import contextmanager
 from pathlib import Path
 
 import pytest
-from PyQt6.QtCore import QMimeData, QPoint, QPointF, QSettings, Qt, QTimer, QUrl
+from PyQt6.QtCore import QMimeData, QPoint, QPointF, QSettings, Qt, QTimer, QUrl, pyqtSignal
 from PyQt6.QtGui import QDragEnterEvent, QDropEvent
 from PyQt6.QtTest import QTest
 from PyQt6.QtWidgets import QApplication, QLineEdit, QPushButton, QSpinBox, QVBoxLayout, QWidget
 
 from app.controller import ProjectController
 from app.controller import UnsupportedProjectVersion
-from app.main_window import WARM_LOOKAHEAD, OPEN_FAILED_TITLE, SAVE_FAILED_TITLE, MainWindow
+from app.main_window import MODE_REVIEW, MODE_RUN, WARM_LOOKAHEAD, OPEN_FAILED_TITLE, SAVE_FAILED_TITLE, MainWindow
 from app.theme import tokens
 from app.views import folder_settings, folder_settings_fields, open_folder as open_folder_module, run_view
 from app.views.inspector_sections import button_text_budget
@@ -1436,3 +1436,271 @@ def test_long_file_names_do_not_widen_the_activity_strip(make_window, tmp_projec
     fake_runner.finish(submission, None)
     window.controller.drain_events()
     assert strip.minimumSizeHint().width() < 400
+
+
+# --------------------------------------------------------------------------
+# The Overview: every file's crop, brightness and time ranges on one page
+# --------------------------------------------------------------------------
+
+class OverviewStub(QWidget):
+    """A stand-in Overview section: records what the page tells it."""
+
+    file_clicked = pyqtSignal(str)
+
+    def __init__(self, controller):
+        super().__init__()
+        self._controller = controller
+        self.calls: list[bool] = []
+
+    def set_active(self, active: bool) -> None:
+        self.calls.append(bool(active))
+
+    def is_active(self) -> bool:
+        return bool(self.calls) and self.calls[-1]
+
+    def row_names(self) -> list[str]:
+        return self._controller.names() if self.is_active() else []
+
+
+def stub_overview_lists(controller) -> list[QWidget]:
+    return [OverviewStub(controller) for _ in range(3)]
+
+
+@pytest.fixture
+def overview_window(make_window, tmp_project):
+    window = make_window(overview_lists=stub_overview_lists)
+    window.open_folder(str(tmp_project(fixture="slay")))
+    settle()
+    return window
+
+
+class _Notifier:
+    def wait(self, timeout=None):
+        return 0
+
+
+def silence_notifications(monkeypatch) -> None:
+    """A run that ends sends a desktop notification: not from a test."""
+    monkeypatch.setattr(subprocess, "Popen", lambda args, **kwargs: _Notifier())
+
+
+def assert_overview_left(window: MainWindow) -> None:
+    """The overview is closed the whole way: not on screen, no section at
+    work, the queue back and the top-bar button untoggled."""
+    page = window.overview_page
+    assert not window.overview_open()
+    assert window.modes.currentWidget() is not page
+    assert not page.is_active()
+    assert not any(section.is_active() for section in page.sections())
+    assert window.topbar.overview_button.property("toggled") is False
+    if window.controller.project is not None and window.controller.episode_name() is None:
+        assert not window.queue.isHidden()
+
+
+def test_the_overview_button_opens_and_closes_it_in_place_of_the_queue_and_review(overview_window):
+    window, top = overview_window, overview_window.topbar
+    button = top.overview_button
+    assert button.text() == "▦ Overview" and not button.isHidden()
+    layout = top.layout()
+    assert layout.indexOf(button) + 1 == layout.indexOf(top.settings_button)    # just before Folder settings
+    assert window.overview_page is None                       # not built until it is first opened
+    pages_before = window.modes.count()
+
+    button.click()
+    settle()
+    page = window.overview_page
+    assert window.overview_open() and window.modes.currentWidget() is page
+    assert window.modes.indexOf(page) == pages_before         # appended: set_mode's indices stay the stack's
+    assert window.queue.isHidden()                            # the page lists every file itself
+    assert button.property("toggled") is True
+    assert page.is_active() and [section.is_active() for section in page.sections()] == [True, False, False]
+    assert window.mode() == MODE_REVIEW and window.episode_page() is None
+
+    button.click()                                            # the same button closes it
+    settle()
+    assert_overview_left(window)
+    assert window.modes.currentWidget() is window.review_area
+
+    page.set_section(2)
+    button.click()
+    assert window.overview_page is page and window.modes.count() == pages_before + 1     # built once
+    assert [section.is_active() for section in page.sections()] == [False, False, True]  # kept its place
+    page.close_button.click()
+    assert_overview_left(window)
+
+
+def test_esc_closes_the_overview_and_gives_the_queue_the_keys_back(overview_window):
+    window = overview_window
+    activate(window)
+    window.open_overview()
+    assert wait_for(lambda: window.overview_page.contains_focus())
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Escape)
+    assert_overview_left(window)
+    assert wait_for(lambda: QApplication.focusWidget() is window.queue)
+
+
+def test_the_overview_is_a_folders_only_and_never_during_a_run(overview_window, fake_runner, monkeypatch,
+                                                               tmp_project):
+    window, top = overview_window, overview_window.topbar
+    silence_notifications(monkeypatch)                                          # a run ends here
+    top.start_button.click()
+    settle()
+    run = fake_runner.last("run")
+    assert window.mode() == MODE_RUN
+    assert top.overview_button.isHidden()
+    window.open_overview()
+    assert not window.overview_open() and window.overview_page is None
+
+    fake_runner.finish(run, None, event_type="cancelled")
+    window.controller.drain_events()
+    settle()
+    assert not top.overview_button.isHidden()                 # the run is over: it is back
+
+    window.open_path(str(tmp_project(["one.mkv"]) / "one.mkv"))
+    settle()
+    assert window.episode_page() == "prepare"
+    assert top.overview_button.isHidden()
+    window.open_overview()
+    assert not window.overview_open() and window.overview_page is None
+
+
+def test_a_file_clicked_in_the_overview_opens_in_that_sections_tab(overview_window):
+    window = overview_window
+    window.open_overview()
+    page = window.overview_page
+    seen_by_the_tab: list[str | None] = []
+    window.stage.tab_changed.connect(lambda _index: seen_by_the_tab.append(window.stage.current_file()))
+    assert window.stage.current_tab().title == "Crop"
+
+    page.sections()[1].file_clicked.emit(SLAY_NAMES[3])       # a Brightness row
+    settle()
+    assert window.queue.selected() == SLAY_NAMES[3]
+    assert window.inspector.file_label.full_text() == SLAY_NAMES[3]
+    assert window.stage.current_tab().title == "Brightness"
+    assert seen_by_the_tab == [SLAY_NAMES[3]]                 # selected first, then the tab
+    assert window.modes.currentWidget() is window.review_area
+    assert_overview_left(window)
+
+    window.open_overview()
+    page.sections()[2].file_clicked.emit(SLAY_NAMES[1])       # a Time ranges row
+    assert window.queue.selected() == SLAY_NAMES[1]
+    assert window.stage.current_tab().title == "Time ranges"
+    assert_overview_left(window)
+
+
+def test_a_file_the_queue_filter_hid_is_shown_when_opened_from_the_overview(make_window, tmp_project):
+    names = ["a.mkv", "b.mkv", "c.mkv"]
+    flagged = entry("b.mkv", review=ReviewState.PROPOSED, flags={"crop": FLAG_LOW_AGREEMENT})
+    flagged.evidence["crop"] = {"agreed": 1, "probes_used": 3, "flagged": FLAG_LOW_AGREEMENT}
+    window = make_window(overview_lists=stub_overview_lists)
+    window.open_folder(str(write_project(tmp_project(names), [entry("a.mkv"), flagged, entry("c.mkv")])))
+    settle()
+    queue = window.queue
+    queue.filter.findChildren(QPushButton)[1].click()         # "Needs you": b.mkv only
+    assert queue.visible_names() == ["b.mkv"]
+
+    window.open_overview()
+    window.overview_page.sections()[0].file_clicked.emit("c.mkv")
+    settle()
+    assert queue.filter.current() == 0                        # back to All, or no row would show selected
+    assert queue.visible_names() == names
+    assert queue.selected() == "c.mkv" and window.stage.current_file() == "c.mkv"
+    assert window.stage.current_tab().title == "Crop"
+    assert_overview_left(window)
+
+
+def test_every_way_off_the_review_page_leaves_the_overview(overview_window, fake_runner, monkeypatch,
+                                                           tmp_project):
+    window = overview_window
+    silence_notifications(monkeypatch)                                          # a run ends here
+
+    window.open_overview()                                    # Folder settings
+    window.open_folder_settings()
+    settle()
+    assert_overview_left(window)
+    assert not window.folder_settings.isHidden() and window.modes.currentWidget() is window.review_area
+    window.open_overview()                                    # ... which the overview closes in turn
+    assert window.overview_open() and window.folder_settings.isHidden()
+
+    window.topbar.start_button.click()                        # Start
+    settle()
+    assert window.mode() == MODE_RUN
+    assert_overview_left(window)
+    fake_runner.finish(fake_runner.last("run"), None, event_type="cancelled")
+    window.controller.drain_events()
+    settle()
+
+    window.set_mode(MODE_REVIEW)
+    window.open_overview()                                    # the Review · Run switch
+    window.topbar.run_switch.findChildren(QPushButton)[MODE_RUN].click()
+    settle()
+    assert window.modes.currentWidget() is window.run_view
+    assert_overview_left(window)
+
+    window.set_mode(MODE_REVIEW)
+    window.open_overview()                                    # another folder
+    window.open_folder(str(tmp_project(["x.mkv", "y.mkv"])))
+    settle()
+    assert_overview_left(window)
+    assert window.modes.currentWidget() is window.review_area
+
+    window.open_overview()                                    # closing the folder
+    window.controller.close_folder()
+    settle()
+    assert_overview_left(window)
+    assert window.centre.currentWidget() is window.open_view
+    assert not window.queue.isHidden()
+
+
+def test_space_and_t_are_off_while_the_overview_shows(overview_window):
+    window = overview_window
+    marks = Calls(window.controller, "mark_reviewed")
+    activate(window)
+    window.queue.setFocus()
+    assert wait_for(lambda: window.review_action.isEnabled() and window.proof_action.isEnabled())
+
+    window.open_overview()
+    assert not window.review_action.isEnabled() and not window.proof_action.isEnabled()
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_Space)
+    QTest.keyClick(QApplication.focusWidget(), Qt.Key.Key_T)
+    assert marks.calls == [] and window.overview_open()       # the hidden selection was left alone
+
+    window.close_overview()
+    assert window.review_action.isEnabled() and window.proof_action.isEnabled()
+
+
+def test_opening_the_overview_does_not_move_the_view_file(overview_window):
+    """The overview fetches pixels for many files; `set_view_file` would
+    cancel every view job but the selected file's -- its own requests too."""
+    window = overview_window
+    view_files = Calls(window.controller, "set_view_file")
+    window.open_overview()
+    window.close_overview()
+    assert view_files.calls == []
+
+
+def test_the_real_overview_lists_every_file_in_every_section(make_window, tmp_project):
+    window = make_window()                                    # the real sections (app.views.overview)
+    window.open_folder(str(write_project(tmp_project(SLAY_NAMES), [entry(name) for name in SLAY_NAMES])))
+    settle()
+    window.show()
+    window.open_overview()
+    settle()
+    page = window.overview_page
+    assert window.overview_open() and page.count_label.text() == "5 files"
+    for index, section in enumerate(page.sections()):
+        page.set_section(index)
+        settle()
+        assert section.row_names() == SLAY_NAMES, index
+        assert [other.is_active() for other in page.sections()] == [i == index for i in range(3)]
+
+    row = page.sections()[2].row(SLAY_NAMES[2])               # a click on a row opens it in that tab
+    QTest.mouseClick(row, Qt.MouseButton.LeftButton)
+    settle()
+    assert window.queue.selected() == SLAY_NAMES[2]
+    assert window.stage.current_tab().title == "Time ranges"
+    assert_overview_left(window)
+
+    window.open_overview()                                    # Esc from inside a section's list
+    QTest.keyClick(page.sections()[2].scroll, Qt.Key.Key_Escape)
+    assert_overview_left(window)

@@ -271,6 +271,7 @@ def _non_empty_file(path: str) -> bool:
         return False
 
 
+
 class ProjectController(QObject):
     # Job kinds that are detections (crop, brightness, ranges, audio_profile, lines): what "pause
     # auto-pilot" holds and what the top bar's "detecting" dot means (ruling B7). Metadata and
@@ -1328,9 +1329,14 @@ class ProjectController(QObject):
         if event.type != "cancelled" and event.file in files:
             # What is missing comes from the RESULT, never from what is still
             # in the cache: the last put of a batch may have evicted the first.
-            for key, _exact in requested:
-                if key not in arrived:
-                    self._frames.mark_unavailable(key)
+            missing = [key for key, _exact in requested if key not in arrived]
+            for key in missing:
+                self._frames.mark_unavailable(key)
+            # strips_ready names only the file, so a view waiting on a strip
+            # that could not be read hears of it too and stops showing it as
+            # loading -- otherwise it would wait for whatever strip came next.
+            if missing and event.kind == "strips":
+                self._emit_strips.append(event.file)
 
     def _on_proof_event(self, event: JobEvent) -> None:
         name = event.file

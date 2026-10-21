@@ -17,6 +17,12 @@ reports where it was clicked (`seek_requested`) and lets the tab decide what
 that means -- the Crop tab jumps to the nearest sample, the Brightness tab
 highlights the nearest tile. Nothing here knows about either.
 
+A compact timeline can also go without its speech lane (`lane=False`): the
+Overview's Time ranges section (app/views/overview_ranges.py) draws one per
+file of the folder, as "what each run keeps" at a glance, and neither the
+lane nor the speech-in-skip check it colours earns its place 540 times over.
+The editable tab always has its lane -- that is where the warnings are read.
+
 What it draws
     The keep spans are the file's own `entry.time_ranges` (whole file when
     it is None **or** when its range list is empty -- a manual "use whole
@@ -354,16 +360,24 @@ class Timeline(QWidget):
 
     It draws the file and, in edit mode, edits it; it decides nothing about
     the tab it is mounted in. A compact click leaves as `seek_requested`,
-    and `position()` remembers it (the marker drawn at it)."""
+    and `position()` remembers it (the marker drawn at it).
+
+    `lane=False` (compact mode only) is the track alone: TRACK_HEIGHT tall,
+    no speech lane drawn and no speech warnings worked out (`warnings()` is
+    empty), for a list of every file in the folder (the Overview)."""
 
     seek_requested = pyqtSignal(float)        # compact click: "the user pointed at t"
     committed = pyqtSignal()                  # an edit reached the controller
 
-    def __init__(self, controller, mode: str = "edit", parent: QWidget | None = None):
+    def __init__(self, controller, mode: str = "edit", parent: QWidget | None = None,
+                 *, lane: bool = True):
         super().__init__(parent)
         if mode not in ("edit", "compact"):
             raise ValueError(f"mode is 'edit' or 'compact', not {mode!r}")
+        if mode == "edit" and not lane:
+            raise ValueError("the editable timeline always has its speech lane")
         self.mode = mode
+        self.lane = bool(lane)
         self._controller = controller
         self._file: str | None = None
         self._duration = 0.0
@@ -385,7 +399,7 @@ class Timeline(QWidget):
             self.setMaximumHeight(TIMELINE_MAX_HEIGHT)
             self.setSizePolicy(QSizePolicy.Policy.Preferred, QSizePolicy.Policy.Expanding)
         else:
-            self.setFixedHeight(TIMELINE_HEIGHT)
+            self.setFixedHeight(TIMELINE_HEIGHT if self.lane else TRACK_HEIGHT)
         self.setMouseTracking(self.editable)
         if not self.editable:
             self.setCursor(Qt.CursorShape.PointingHandCursor)
@@ -493,7 +507,12 @@ class Timeline(QWidget):
         Cached on the state it was computed from: `paintEvent` asks for it on
         every repaint (the lane colours those spans) and the tab asks again
         for its warning rows, and the answer only changes when the speech or
-        the skipped spans do."""
+        the skipped spans do.
+
+        None without a lane: there is nowhere to show them, so the check is
+        not run at all."""
+        if not self.lane:
+            return []
         skips = tuple(complement(self._drag_keeps(), self._duration))
         key = (tuple(self._speech), skips)
         if self._warnings_key != key:
@@ -576,6 +595,11 @@ class Timeline(QWidget):
         return float(nearest if abs(nearest - value) < SNAP_SECONDS else value)
 
     def mousePressEvent(self, event) -> None:
+        if self.testAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents):
+            # A picture, not a control (an Overview row's content): Qt sends
+            # it no presses, and one sent to it directly goes on to its parent.
+            event.ignore()
+            return
         if event.button() != Qt.MouseButton.LeftButton:
             super().mousePressEvent(event)
             return
@@ -697,6 +721,10 @@ class Timeline(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         width = float(self.width())
+        if not self.lane:                           # the track alone fills the widget
+            self._paint_track(painter, QRectF(0.5, 0.5, max(0.0, width - 1), self.height() - 1))
+            painter.end()
+            return
         # The lane keeps its 16 px; whatever the widget has over the mockup's
         # own height goes to the track (see TRACK_MAX_HEIGHT).
         track_height = max(float(TRACK_HEIGHT), self.height() - LANE_HEIGHT)
@@ -707,7 +735,8 @@ class Timeline(QWidget):
         painter.end()
 
     def _paint_track(self, painter: QPainter, rect: QRectF) -> None:
-        path = _rounded(rect, top=True, bottom=False)
+        # Its bottom corners round too when no lane is fused under it.
+        path = _rounded(rect, top=True, bottom=not self.lane)
         painter.save()
         painter.fillPath(path, QColor(tokens.PANEL))
         painter.setClipPath(path)
