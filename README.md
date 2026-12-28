@@ -44,7 +44,7 @@ Python 3.11 or 3.12, and ffmpeg on your PATH.
 git clone https://github.com/blyat-uk/ocr-manager.git
 cd ocr-manager
 python3 -m venv .venv
-.venv/bin/pip install paddlepaddle-gpu==3.3.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu129/   # or: paddlepaddle==3.3.0 (CPU)
+.venv/bin/pip install paddlepaddle-gpu==3.4.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu130/   # NVIDIA driver 580+; or: paddlepaddle==3.3.1 (CPU)
 .venv/bin/pip install -r requirements.txt
 .venv/bin/python main.py [folder]
 ```

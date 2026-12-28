@@ -13,6 +13,19 @@ from packaging import version as version_parser
 
 PADDLEOCR_FORMAT_CHANGE_VERSION = "3.0.3"
 
+# The model generation every engine is built with, whatever PaddleOCR's own
+# default. PaddleOCR 3.4+ moved 52 languages (ch, chinese_cht, japan, en and
+# most Latin ones) to PP-OCRv6, which reads differently; pinning keeps each
+# language on the models PaddleOCR 3.3.2 chose and the goldens were recorded
+# with -- PP-OCRv5, except Georgian, which has no PP-OCRv5 model.
+OCR_MODEL_VERSION = "PP-OCRv5"
+OCR_MODEL_VERSION_EXCEPTIONS = {"ka": "PP-OCRv3"}
+
+
+def ocr_model_version(lang) -> str:
+    """The `ocr_version` create_ocr_engine() builds `lang`'s engine with."""
+    return OCR_MODEL_VERSION_EXCEPTIONS.get(lang, OCR_MODEL_VERSION)
+
 
 @contextlib.contextmanager
 def suppress_output():
@@ -217,6 +230,7 @@ def create_ocr_engine(lang, det_model_dir, rec_model_dir, use_gpu):
         device = resolve_device(use_gpu)
         return PaddleOCR(
             lang=lang,
+            ocr_version=ocr_model_version(lang),
             text_recognition_model_dir=rec_model_dir,
             text_detection_model_dir=det_model_dir,
             text_detection_model_name=get_model_name_from_dir(det_model_dir),

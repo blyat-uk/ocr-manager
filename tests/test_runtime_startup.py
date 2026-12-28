@@ -274,6 +274,22 @@ def test_engines_are_built_with_the_resolved_device(fresh_cuda_check, monkeypatc
     assert all(kwargs["device"] == "cpu" and kwargs["enable_mkldnn"] is False for kwargs in built)
 
 
+def test_ocr_engines_pin_the_model_generation(fresh_cuda_check, monkeypatch):
+    """PaddleOCR 3.4+ defaults ch (and 51 more) to PP-OCRv6; the engines stay on
+    the generation the goldens were recorded with (fidelity)."""
+    built = []
+
+    class Fake:
+        def __init__(self, **kwargs):
+            built.append(kwargs)
+
+    monkeypatch.setitem(sys.modules, "paddleocr", types.SimpleNamespace(PaddleOCR=Fake))
+    _fake_paddle(monkeypatch, True, 1)
+    for lang in ("ch", "japan", "en", "ka"):
+        fresh_cuda_check.create_ocr_engine(lang, None, None, True)
+    assert [kwargs["ocr_version"] for kwargs in built] == ["PP-OCRv5", "PP-OCRv5", "PP-OCRv5", "PP-OCRv3"]
+
+
 def test_the_smoke_line_falls_back_to_pillow_when_qt_draws_nothing(monkeypatch):
     # Qt's offscreen platform on Windows has no font folder and draws a blank
     # line; the smoke test then draws it with Pillow from a system font file.

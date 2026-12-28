@@ -154,7 +154,8 @@ SECTIONS: tuple[tuple[str, tuple[Field, ...], str], ...] = (
         _seconds("min_segment_length", "Minimum repeating segment",
                  "shorter audio repeats across files are not treated as intro or outro", minimum=5, maximum=300),
         Field("merge_repeating_silences", "Merge repeating silences",
-              "bridge silent gaps that sit at the same spot in several files", kind="toggle"),
+              "skip the silence after the intro and before the outro, and silent gaps at the same spot "
+              "in several files", kind="toggle"),
         _percent("crop_width_fraction", "Crop width (% of frame)",
                  "detected crop boxes span this much of the width, centred", minimum=10, percent=True),
         _percent("crop_vertical_padding", "Crop vertical padding (% of frame height)",

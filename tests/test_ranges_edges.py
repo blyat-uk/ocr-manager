@@ -22,6 +22,7 @@ import numpy as np
 import pytest
 
 from core.detect.ranges import edges
+from core.detect.ranges import fingerprint as fp
 from core.detect.ranges import pipeline as pl
 from core.detect.ranges.config import DSPConfig, EdgeConfig, MatchConfig, RangesConfig
 
@@ -327,6 +328,168 @@ def test_the_refinement_checks_for_cancellation():
     with pytest.raises(pl.AnalysisCancelled):
         pl.compute_refined_keep_ranges(segments, c.prepared(), [f"{i}" for i in range(6)], c.durations, CFG,
                                        cancel=lambda: True)
+
+
+# ===========================================================================
+# Silences beside a skip: the intro, the outro (merge_repeating_silences)
+# ===========================================================================
+
+HASH = CFG.hash
+QUIET = RangesConfig(match=CFG.match, merge_repeating_silences=True)
+
+
+class QuietCorpus(Corpus):
+    """A Corpus whose pairs are real ones: (hash, t) stands for a peak at t
+    and its partner at t + dt, dt in the hash's low bits and inside the same
+    part -- what edges.peak_frames reads. A silence part has no peak."""
+
+    def material(self, seconds: float, density: int = 20) -> tuple[np.ndarray, np.ndarray, float]:
+        n = int(seconds * density)
+        last = int(seconds * FPS) - 1
+        frames = np.sort(self.rng.integers(0, last + 1, n))
+        dt = np.minimum(self.rng.integers(HASH.dt_min, HASH.dt_max + 1, n), last - frames)
+        hashes = (self.rng.integers(self._base, self._base + 10**8, n) << HASH.dt_bits) | dt
+        self._base += 10**8
+        return hashes, frames, seconds
+
+    @staticmethod
+    def silence(seconds: float) -> tuple[np.ndarray, np.ndarray, float]:
+        return np.empty(0, dtype=np.int64), np.empty(0, dtype=np.int64), float(seconds)
+
+
+def _quiet_corpus(*parts_of, n=5, seed=20):
+    """Each file is [song][...parts][ending]; parts are (name, seconds) --
+    that plus the file's index, its own --, (name, "silence"), (name,
+    "unique", seconds) or (name, "shared", seconds) for one material every
+    file carries."""
+    c = QuietCorpus(seed)
+    song, ending = c.material(60), c.material(40)
+    shared = {}
+    for i in range(n):
+        parts = [("song", song)]
+        for part in parts_of:
+            name, kind = part[0], part[1]
+            if kind == "silence":
+                parts.append((name, c.silence(8)))
+            elif kind == "shared":
+                parts.append((name, shared.setdefault(name, c.material(part[2]))))
+            elif kind == "unique":
+                parts.append((name, c.material(part[2])))
+            else:
+                parts.append((name, kind + i))
+        parts.append(("ending", ending))
+        c.file(*parts)
+    return c, [matched(c, "song", range(n)), matched(c, "ending", range(n))]
+
+
+def test_the_silence_after_the_intro_is_skipped_with_it():
+    c, segments = _quiet_corpus(("silence", "silence"), ("body", 200))
+    on, off = keep(c, segments, QUIET), keep(c, segments)
+    for f in range(5):
+        silence_end = c.span(f, "silence")[1]
+        (start, end), = on[f]
+        # Up to a second short of the sound, rounded down to the second.
+        assert silence_end - 2 <= _secs(start) <= silence_end - 1
+        assert end == off[f][0][1]
+        assert off[f][0][0] == mmss(60)
+
+
+def test_the_song_tail_discovery_stopped_short_of_is_skipped_with_the_silence_after_it():
+    # [song][the song's last 6 s, unmatched][silence][episode]: what ATSS 185
+    # does at 2:55-3:11.
+    c, segments = _quiet_corpus(("tail", "shared", 6), ("silence", "silence"), ("body", 200))
+    names = [f"ep{i:02d}.mkv" for i in range(5)]
+    got, plan = pl.compute_refined_keep_ranges(segments, c.prepared(), names, c.durations, QUIET)
+    for f, name in enumerate(names):
+        silence_end = c.span(f, "silence")[1]
+        assert silence_end - 2 <= _secs(got[name][0][0]) <= silence_end - 1
+        assert keep(c, segments)[f][0][0] == mmss(60)
+    tails = [fill for fill in plan.fills if fill.side == edges.HEAD]
+    assert len(tails) == 5 and all(fill.files == 5 and fill.coverage >= 0.5 for fill in tails)
+    assert sorted(plan.silences) == list(range(5))
+
+
+def test_dialogue_between_the_intro_and_a_silence_is_kept():
+    c, segments = _quiet_corpus(("line", 6), ("silence", "silence"), ("body", 200))
+    assert keep(c, segments, QUIET) == keep(c, segments)
+
+
+@pytest.mark.parametrize("seconds,joined", [(1.5, True), (3.0, False)])
+def test_a_fade_out_no_longer_than_the_slack_joins_untested(seconds, joined):
+    # Nothing in the other episodes carries it: only its length decides.
+    c, segments = _quiet_corpus(("fade", "unique", seconds), ("silence", "silence"), ("body", 200))
+    on = keep(c, segments, QUIET)
+    for f in range(5):
+        silence_end = c.span(f, "silence")[1]
+        assert (silence_end - 2 <= _secs(on[f][0][0]) <= silence_end - 1) is joined
+
+
+def test_the_silence_before_the_outro_is_skipped_with_it():
+    c, segments = _quiet_corpus(("body", 200), ("silence", "silence"))
+    on, off = keep(c, segments, QUIET), keep(c, segments)
+    for f in range(5):
+        silence_start = c.span(f, "silence")[0]
+        (start, end), = on[f]
+        assert start == off[f][0][0]
+        assert silence_start + 1 <= _secs(end) <= silence_start + 2
+        assert _secs(off[f][0][1]) >= c.span(f, "ending")[0] - 1
+
+
+def test_the_silences_beside_an_intro_after_a_cold_open_are_skipped_with_it():
+    # The intro is a repeat skipped on its own, not a chain off the file's start.
+    c = QuietCorpus(22)
+    song, ending = c.material(60), c.material(40)
+    for i in range(3):
+        c.file(("cold open", 40 + 5 * i), ("before", c.silence(6)), ("song", song), ("after", c.silence(8)),
+               ("body", 250), ("ending", ending))
+    segments = [matched(c, "song", range(3)), matched(c, "ending", range(3))]
+    on, off = keep(c, segments, QUIET), keep(c, segments)
+    for f in range(3):
+        before, after = c.span(f, "before"), c.span(f, "after")
+        assert off[f][0] == (None, mmss(c.span(f, "song")[0]))
+        (_, cold_open_end), (start, end) = on[f]
+        assert before[0] + 1 <= _secs(cold_open_end) <= before[0] + 2
+        assert after[1] - 2 <= _secs(start) <= after[1] - 1
+        assert end == off[f][1][1]
+
+
+def test_a_silence_between_two_skips_is_taken_once():
+    # [song][silence][bumper every episode carries][episode][ending]
+    c, segments = _quiet_corpus(("silence", "silence"), ("bumper", "shared", 35), ("body", 200))
+    segments.append(matched(c, "bumper", range(5)))
+    names = [f"ep{i:02d}.mkv" for i in range(5)]
+    got, plan = pl.compute_refined_keep_ranges(segments, c.prepared(), names, c.durations, QUIET)
+    for f, name in enumerate(names):
+        assert len(plan.silences[f]) == 1
+        assert got[name] == [(mmss(c.span(f, "bumper")[1]), mmss(c.span(f, "ending")[0]))]
+
+
+def test_a_silence_in_the_middle_of_an_episode_is_kept():
+    c, segments = _quiet_corpus(("body a", 100), ("silence", "silence"), ("body b", 100))
+    assert keep(c, segments, QUIET) == keep(c, segments)
+
+
+def test_silences_are_skipped_only_with_the_setting_on():
+    c, segments = _quiet_corpus(("silence", "silence"), ("body", 200))
+    assert keep(c, segments) != keep(c, segments, QUIET)
+    names = [f"ep{i:02d}.mkv" for i in range(5)]
+    _, plan = pl.compute_refined_keep_ranges(segments, c.prepared(), names, c.durations, CFG)
+    assert plan.silences == {}
+
+
+def test_silences_are_the_stretches_without_a_fingerprint_peak():
+    rng = np.random.default_rng(21)
+    step = int(0.2 * FPS)
+    times = np.r_[np.arange(0, int(30 * FPS), step),
+                  int(35 * FPS),                                   # a lone click: no partner within dt_max
+                  np.arange(int(40 * FPS), int(50 * FPS), step),
+                  np.arange(int(52 * FPS), int(60 * FPS), step)]    # a 2 s pause is not a silence
+    fingerprint = fp.pair_peaks(rng.integers(0, 512, times.size), times, HASH)
+    peaks = edges.peak_frames(fingerprint, QUIET)
+    assert int(35 * FPS) not in peaks.tolist()
+    got = edges.silences(peaks, 70.0, QUIET)
+    assert [(round(a), round(b)) for a, b in got] == [(30, 40), (60, 70)]
+    assert edges.silences(np.empty(0, dtype=np.int64), 70.0, QUIET) == [(0.0, 70.0)]
 
 
 # ===========================================================================

@@ -80,6 +80,13 @@ class EdgeConfig:
     the same scene, if at all; packaging such as an end-of-episode sting, or
     an intro after a cold open, recurs in a whole run of episodes.
 
+    With ``RangesConfig.merge_repeating_silences`` on, a silence -- at least
+    ``silence_min_sec`` with no fingerprint peak -- beside a skip (the intro,
+    the outro) is skipped with it, along with the audio between them when
+    that is no longer than ``silence_slack_sec`` (a song's fade-out) or is
+    edge material by the test above. The skip stops ``silence_guard_sec``
+    short of the sound on the far side of the silence.
+
     ``enabled=False`` restores the original rule -- every matched segment is
     skipped, nothing else is (pipeline.compute_keep_ranges).
     """
@@ -90,6 +97,9 @@ class EdgeConfig:
     min_coverage: float = 0.5
     max_gap_sec: float = 90.0
     repeat_min_files: int = 5
+    silence_min_sec: float = 3.0
+    silence_slack_sec: float = 2.0
+    silence_guard_sec: float = 1.0
 
 
 @dataclass(frozen=True)
@@ -98,8 +108,9 @@ class RangesConfig:
     peak: PeakConfig = field(default_factory=PeakConfig)
     hash: HashConfig = field(default_factory=HashConfig)
     match: MatchConfig = field(default_factory=MatchConfig)
-    # Bridge short silence gaps that sit at the same position in most files
-    # (the "merge repeating silences" setting in the UI).
+    # Bridge short silence gaps that sit at the same position in most files,
+    # and skip the silence beside the intro and outro with them (the "merge
+    # repeating silences" setting in the UI; see EdgeConfig).
     merge_repeating_silences: bool = False
     edges: EdgeConfig = field(default_factory=EdgeConfig)
 

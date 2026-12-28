@@ -376,16 +376,19 @@ def unmasked_hashes(
 class PreparedFingerprints:
     """Each file's (hashes, times) with the folder's stop-word hashes taken
     out: what discovery matches on, and what core.detect.ranges.edges
-    looks for edge material in."""
+    looks for edge material in. ``peaks`` is each file's edges.peak_frames,
+    from all its fingerprints: where its silences are."""
     stop: np.ndarray
     hashes: list[np.ndarray]
     times: list[np.ndarray]
+    peaks: list[np.ndarray]
 
 
 def prepare_fingerprints(fingerprints: Sequence[np.ndarray], cfg: RangesConfig) -> PreparedFingerprints:
     """Stop words (hashes in more than ``stop_word_file_ratio`` of the files,
     once there are at least _MIN_FILES_FOR_STOP_WORDS) removed from every
-    file's fingerprints, as the original's discovery did."""
+    file's fingerprints, as the original's discovery did, and every file's
+    spectral peaks."""
     arrays = [np.asarray(f, dtype=np.int64).reshape(-1, 2) for f in fingerprints]
     if len(arrays) >= _MIN_FILES_FOR_STOP_WORDS:
         stop = mt.stop_word_hashes(arrays, cfg.match.stop_word_file_ratio)
@@ -399,7 +402,7 @@ def prepare_fingerprints(fingerprints: Sequence[np.ndarray], cfg: RangesConfig) 
             h, t = h[keep], t[keep]
         file_h.append(np.ascontiguousarray(h))
         file_t.append(np.ascontiguousarray(t))
-    return PreparedFingerprints(stop, file_h, file_t)
+    return PreparedFingerprints(stop, file_h, file_t, [_edges.peak_frames(a, cfg) for a in arrays])
 
 
 def discover_segments(
@@ -693,7 +696,7 @@ def compute_refined_keep_ranges(
         return (compute_keep_ranges(segments, names, durations, cfg.merge_repeating_silences),
                 _edges.SkipPlan({}, (), {}))
     plan = _edges.plan_skips(segments, prepared.hashes, prepared.times, durations, cfg, min_gap=MIN_GAP_SEC,
-                             check=lambda: _check_cancel(cancel))
+                             check=lambda: _check_cancel(cancel), peaks=prepared.peaks)
     ordered = {fid: sorted(plan.skips[fid]) for fid in _matched_skip_blocks(segments, len(names))
                if fid in plan.skips}
     if log is not None:
@@ -702,6 +705,10 @@ def compute_refined_keep_ranges(
         kept = sum(len(runs) for runs in plan.kept_repeats.values())
         log(f"  Repeats kept as content (too few files share them): {kept}, "
             f"in {len(plan.kept_repeats)} file(s).")
+        if cfg.merge_repeating_silences:
+            quiet = sum(len(spans) for spans in plan.silences.values())
+            log(f"  Silences skipped with the intro, outro or repeat beside them: {quiet}, "
+                f"in {len(plan.silences)} file(s).")
     return keep_ranges_from_skips(ordered, names, durations, cfg.merge_repeating_silences), plan
 
 

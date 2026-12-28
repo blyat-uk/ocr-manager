@@ -1185,6 +1185,32 @@ def test_analyse_matches_the_original_end_to_end(synthetic_episodes, tmp_path):
     assert all(e.total == 3 for e in file_events)
 
 
+def test_analyse_skips_the_silence_after_the_intro_with_merge_repeating_silences(tmp_path):
+    """Decoded audio, digital silence from 0:14 to 0:19 after a shared
+    intro: with the setting on, the keep starts a second or two short of the
+    sound, read off the fingerprints' peaks."""
+    rng = np.random.default_rng(23)
+    intro = _noise(rng, 14)
+    paths = []
+    for i in range(3):
+        samples = np.concatenate([intro, np.zeros(5 * 22050), _noise(rng, 24 + 2 * i)])
+        p = tmp_path / f"ep{i + 1:02d}.wav"
+        _write_wav(p, [samples, samples])
+        paths.append(p)
+
+    def start_of(keep):
+        (start, end), = keep
+        assert end is None
+        minutes, seconds = start.split(":")
+        return int(minutes) * 60 + int(seconds)
+
+    off = pl.analyse(_entries(paths), _SYNTH_CFG, workers=1)
+    on = pl.analyse(_entries(paths), RangesConfig(match=_SYNTH_CFG.match, merge_repeating_silences=True), workers=1)
+    for p in paths:
+        assert 14 <= start_of(off[p.name]) <= 17     # the intro, padded up to dt_max (3 s)
+        assert start_of(off[p.name]) < start_of(on[p.name]) and 17 <= start_of(on[p.name]) <= 18
+
+
 def test_cache_hits_skip_decoding_and_misses_on_param_or_file_change(synthetic_episodes, tmp_path, monkeypatch):
     import shutil
     work = tmp_path / "project"

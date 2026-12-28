@@ -1,22 +1,24 @@
 # Runtime dependencies
 PyQt6>=6.5.0
-opencv-python>=4.8.0
+opencv-contrib-python==4.10.0.84    # paddlex pins it; opencv-python would install a second cv2
 numpy>=1.24.0
 scipy>=1.14.0
 
 # videocr dependencies (now embedded)
 # Note: paddlepaddle-gpu must be installed separately via Paddle's index:
-#   .venv/bin/pip install paddlepaddle-gpu==3.3.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu129/
-paddleocr==3.3.2
-paddlex==3.3.10
+#   .venv/bin/pip install paddlepaddle-gpu==3.4.0 -i https://www.paddlepaddle.org.cn/packages/stable/cu130/
+# (CUDA 13: the CUDA 12 builds leak ~31 KB of host memory per model forward
+# inside cuDNN 9 + cuBLASLt 12 -- ~9 GB per hour of OCR -- and nothing frees it.)
+paddleocr==3.7.0
+paddlex==3.7.2
 thefuzz==0.22.1
-python-Levenshtein==0.27.3
+python-Levenshtein==0.27.5
 PyYAML==6.0.2
-packaging==25.0
+packaging==26.3
 # Pinned exactly: an av bump changes the bundled swscale (output can move
 # silently) and the wheel's filter inventory (the PyAV tone-map chain is
 # chosen from it). Re-pin deliberately, then re-run tools/fidelity_check.py.
-av==18.1.0
+av==19.0.2
 setuptools>=61.0
 rapidfuzz>=3.0.0
 jieba3>=1.0.0

@@ -7,20 +7,20 @@ license-files = ["LICENSE"]
 requires-python = ">=3.11, <3.13"
 dependencies = [
     "PyQt6>=6.5.0",
-    "opencv-python>=4.8.0",
+    "opencv-contrib-python==4.10.0.84",
     "numpy>=1.24.0",
     "scipy>=1.14.0",
     # videocr dependencies (now embedded)
     # Note: paddlepaddle-gpu is installed separately via Paddle's index
-    "paddleocr==3.3.2",
-    "paddlex==3.3.10",
+    "paddleocr==3.7.0",
+    "paddlex==3.7.2",
     "thefuzz==0.22.1",
-    "python-Levenshtein==0.27.3",
+    "python-Levenshtein==0.27.5",
     "PyYAML==6.0.2",
-    "packaging==25.0",
+    "packaging==26.3",
     # Pinned exactly: an av bump changes the bundled swscale and the
     # wheel's filter inventory, both of which can move OCR output.
-    "av==18.1.0",
+    "av==19.0.2",
     "setuptools>=61.0",
     "rapidfuzz>=3.0.0",
     "jieba3>=1.0.0",
