@@ -921,7 +921,7 @@ def _check_phase3(scanner, reference, recorder, monkeypatch):
                     continue
                 want = reference[i][1].copy()
                 scanner._apply_label_masks(want)
-                expected, _ = scanner._crop_cluster_region(want, box, padding=50)
+                expected, _ = scanner._crop_cluster_region(want[: scanner.dialogue_cutoff_y, :], box, padding=50)
                 expected, _ = scanner._resize_max_dimension(expected, scanner.RECOGNIZE_HEIGHT)
                 result.check(t, reference, fps, pts, frame, crop, expected)
             want_times = [t for t in _phase3_sample_times(scanner, group)
@@ -1028,7 +1028,7 @@ def _fallback_phase34_run(scanner, reference, recorder, monkeypatch, capture_cls
             got_pts, frame, crop = ocr.calls[int(text[len("call"):])]
             want = reference[_on_screen(reference, t, fps)][1].copy()
             scanner._apply_label_masks(want)
-            expected, _ = scanner._crop_cluster_region(want, box, padding=50)
+            expected, _ = scanner._crop_cluster_region(want[: scanner.dialogue_cutoff_y, :], box, padding=50)
             phase3.check(t, reference, fps, got_pts, frame, crop, expected)
 
     phase4 = _Mismatches("phase 4")

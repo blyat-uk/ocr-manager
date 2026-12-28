@@ -1421,8 +1421,12 @@ class LabelScanner:
 
                     self._apply_label_masks(frame)
 
+                    # Slice off dialogue region (same as Phase 1), or the
+                    # crop's padding would reach into the subtitle
+                    frame_cropped = frame[: self.dialogue_cutoff_y, :]
+
                     # Crop combined region covering all groups in cluster
-                    raw_crop, offset = self._crop_cluster_region(frame, combined_box, padding=50)
+                    raw_crop, offset = self._crop_cluster_region(frame_cropped, combined_box, padding=50)
                     if raw_crop is None:
                         if progress is not None:
                             progress.update(1)
